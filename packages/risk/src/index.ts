@@ -136,3 +136,4 @@ export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck
 
   return { ok: violations.length === 0, violations, warnings, remainingTodayUsd };
 }
+export * from "./watch.ts";
