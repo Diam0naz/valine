@@ -38,6 +38,8 @@ export interface OrderDraft extends OrderPreview {
   symbol: string;
   thesis: string;
   invalidation: string;
+  /** Token price (USD) at which the thesis is wrong, when the invalidation is a price level. */
+  invalidationPrice?: number | null;
 }
 
 /** Trading state the browser sends with each chat and order request. */
@@ -68,4 +70,54 @@ export interface JournalEntry {
   why: string;
   signature?: string;
   error?: string;
+  /** Mint of the token bought or sold, and its USD price at the fill. Used by the review. */
+  mint?: string;
+  entryPrice?: number;
+  thesis?: string;
+  invalidation?: string;
+  invalidationPrice?: number | null;
+  /** When a review first saw the price past invalidationPrice (sticky). */
+  invalidatedAt?: number;
+}
+
+/** The order a watch prepares when it fires. Sized and quoted only then, with the risk check. */
+export interface WatchOrder {
+  side: "buy" | "sell";
+  amountUsd?: number;
+  amountTokens?: number;
+  quote?: "USDC" | "SOL";
+  thesis: string;
+  invalidation: string;
+  invalidationPrice?: number | null;
+}
+
+/** A price watcher: fires once when the token's USD price crosses the level. */
+export interface Watch {
+  id: string;
+  mint: string;
+  symbol: string;
+  direction: "above" | "below";
+  level: number;
+  /** Price when the watch was set, for context. */
+  priceAtCreate: number | null;
+  note: string;
+  createdAt: number;
+  triggeredAt: number | null;
+  firedPrice?: number;
+  order?: WatchOrder;
+}
+
+/** Filled trades the browser sends so the chat can review them. */
+export interface JournalDigest {
+  symbol: string;
+  mint: string;
+  side: "buy" | "sell";
+  entryPrice: number;
+  usd: number;
+  at: number;
+  mode: "paper" | "live";
+  thesis?: string;
+  invalidation?: string;
+  invalidationPrice?: number | null;
+  invalidated?: boolean;
 }

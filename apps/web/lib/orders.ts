@@ -1,7 +1,7 @@
 import "server-only";
 import { checkTrade, normalizeSettings } from "@valine/risk";
 import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, type JupiterOrder } from "./jupiter";
-import type { OrderPreview, TokenRef, TradeContext } from "./order-types";
+import type { JournalDigest, OrderPreview, TokenRef, TradeContext } from "./order-types";
 
 const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -150,4 +150,39 @@ export async function sizeOrder(a: ProposeArgs): Promise<{ input: TokenRef; outp
     inputUi = a.amountUsd! / price;
   }
   return { input, output, amountRaw: toRaw(inputUi, input.decimals), symbol: token.symbol };
+}
+
+/* ------------------------------------------------------ journal digest */
+
+const MAX_DIGEST = 30;
+const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : undefined);
+
+/** The browser's recent filled trades, for review_trades. Malformed entries are dropped. */
+export function parseJournalDigest(input: unknown): JournalDigest[] {
+  if (!Array.isArray(input)) return [];
+  const out: JournalDigest[] = [];
+  for (const raw of input.slice(0, MAX_DIGEST)) {
+    const e = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const entryPrice = Number(e.entryPrice);
+    const usd = Number(e.usd);
+    const at = Number(e.at);
+    const inv = Number(e.invalidationPrice);
+    if (typeof e.mint !== "string" || !ADDRESS_RE.test(e.mint)) continue;
+    if (e.side !== "buy" && e.side !== "sell") continue;
+    if (!(entryPrice > 0) || !(usd >= 0) || !(at > 0)) continue;
+    out.push({
+      symbol: text(e.symbol, 20) ?? "?",
+      mint: e.mint,
+      side: e.side,
+      entryPrice,
+      usd,
+      at,
+      mode: e.mode === "live" ? "live" : "paper",
+      thesis: text(e.thesis, 400),
+      invalidation: text(e.invalidation, 400),
+      invalidationPrice: inv > 0 ? inv : null,
+      invalidated: e.invalidated === true,
+    });
+  }
+  return out;
 }

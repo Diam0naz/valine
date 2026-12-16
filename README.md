@@ -114,7 +114,26 @@ that name it, so Valine retries without the fee and logs a warning. Jupiter keep
 
 Candles come from Binance's public REST and websocket APIs (no key), as `<SYMBOL>USDT` pairs. The
 chart follows the token the chat looks up; tokens without a Binance market show a note and can still
-be quoted and traded through Jupiter.
+be quoted and traded through Jupiter. Where `api.binance.com` is blocked (the US among other
+regions), the chart falls back to Binance's market-data mirror (`data-api.binance.vision`). The chart
+also draws pending watch levels and the entry and "wrong if" levels of recent trades in that token.
+
+### Watchers
+
+"Tell me if SOL drops below $180 and have a $20 buy ready" sets a watch (the `create_watch` tool).
+Watches are saved in the browser and check Jupiter prices every 20 seconds while Valine is open. Each
+fires once: a toast, an optional browser notification, and, if it carries an order, a preview card
+under Watchers. That card runs the same risk checks and still needs Confirm (and, live, a signature).
+Nothing trades on its own. A watch the price has already crossed is refused. `/api/prices` caches
+prices for 15 s (keyless Jupiter allows about one call per two seconds) and serves the last price for
+up to five minutes when Jupiter throttles.
+
+### Journal review
+
+Each filled trade keeps its mint, entry price, thesis and invalidation. When the chat passes an
+`invalidationPrice`, the journal checks it against the live price: "Thesis holds" or "Invalidated"
+(sticky once seen), plus P&L since entry. "Review my trades" in chat (`review_trades`) does the same
+for the last 30 trades and summarises them.
 
 ### Model timeouts
 

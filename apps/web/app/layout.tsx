@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { TradingProvider } from "@/components/trading";
 import { WalletProviders } from "@/components/WalletProviders";
+import { WatchersProvider, WatchToast } from "@/components/watchers";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -14,7 +15,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body>
         <WalletProviders>
-          <TradingProvider>{children}</TradingProvider>
+          <TradingProvider>
+            <WatchersProvider>
+              {children}
+              <WatchToast />
+            </WatchersProvider>
+          </TradingProvider>
         </WalletProviders>
       </body>
     </html>

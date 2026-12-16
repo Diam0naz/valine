@@ -182,3 +182,37 @@ button:disabled { opacity: 0.5; cursor: default; }
 .journal-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .journal-why { margin: 4px 0 0; white-space: pre-wrap; color: var(--tk-text-mid); }
 .journal a { color: var(--tk-accent); font-size: 12px; }
+
+/* ---- watchers (after the attention-fi terminal's alerts) ---- */
+.watchers { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; }
+.watchers-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.watchers h2 { margin: 0; font-size: 15px; }
+.watchers ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+.watchers li { padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.watchers li:last-child { border-bottom: 0; }
+.watch-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.watch-row .link { margin-left: auto; }
+.watch-note { margin: 4px 0 0; }
+.chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--tk-up-muted); color: var(--tk-up); }
+button.link { background: none; border: 0; padding: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
+button.link:hover { color: var(--text); }
+.led { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.led.live { background: var(--tk-accent); box-shadow: 0 0 6px var(--tk-accent); }
+.led.up { background: var(--tk-up); box-shadow: 0 0 8px var(--tk-up); }
+.led.down { background: var(--tk-down); box-shadow: 0 0 8px var(--tk-down); }
+.watch-set { margin: 8px 0 0; font-size: 13px; color: var(--accent); }
+
+.toast { position: fixed; right: 16px; bottom: 16px; z-index: 80; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #1d2228; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); animation: pop-in 160ms ease-out; }
+.toast div { display: flex; flex-direction: column; }
+.toast strong { font-size: 13px; }
+.toast small { color: var(--muted); font-size: 12px; }
+.toast button { background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
+@keyframes pop-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---- journal review ---- */
+.review { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: 12px; }
+.review .up { color: var(--tk-up); }
+.review .down { color: var(--tk-down); }
+.verdict { padding: 0 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); color: var(--muted); }
+.verdict.held { background: var(--tk-up-muted); color: var(--tk-up); }
+.verdict.invalidated { background: var(--tk-down-muted); color: var(--tk-down); }

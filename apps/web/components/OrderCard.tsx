@@ -90,6 +90,16 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         input: fresh.input,
         output: fresh.output,
         why: why.trim(),
+        // For the journal review: what was traded, at what USD price, and when the idea is wrong.
+        mint: draft.side === "buy" ? fresh.output.mint : fresh.input.mint,
+        thesis: draft.thesis,
+        invalidation: draft.invalidation,
+        invalidationPrice: draft.invalidationPrice ?? null,
+      };
+      /** USD per token of the traded token, from the amounts that actually filled. */
+      const entryPrice = (inAmount: number, outAmount: number) => {
+        const qty = draft.side === "buy" ? outAmount : inAmount;
+        return qty > 0 ? fresh.usd / qty : undefined;
       };
 
       if (paper) {
@@ -100,6 +110,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           inAmount: fresh.inAmount,
           outAmount: fresh.outAmount,
           usd: fresh.usd,
+          entryPrice: entryPrice(fresh.inAmount, fresh.outAmount),
           status: "filled",
         };
         trading.addEntry(entry);
@@ -127,12 +138,15 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         totalOutputAmount?: string;
       };
       const filled = result.status === "Success";
+      const inAmount = result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** fresh.input.decimals : fresh.inAmount;
+      const outAmount = result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** fresh.output.decimals : fresh.outAmount;
       const entry: JournalEntry = {
         ...base,
         mode: "live",
-        inAmount: result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** fresh.input.decimals : fresh.inAmount,
-        outAmount: result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** fresh.output.decimals : fresh.outAmount,
+        inAmount,
+        outAmount,
         usd: fresh.usd,
+        entryPrice: entryPrice(inAmount, outAmount),
         status: filled ? "filled" : "failed",
         signature: result.signature,
         error: filled ? undefined : (result.error ?? `Jupiter code ${result.code ?? "unknown"}`),

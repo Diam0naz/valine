@@ -1,16 +1,30 @@
 "use client";
 
 import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import type { OrderDraft } from "@/lib/order-types";
+import type { OrderDraft, Watch } from "@/lib/order-types";
 import { OrderCard } from "./OrderCard";
 import { useTrading } from "./trading";
+import { useWatchers } from "./watchers";
 
 type Image = { mimeType: "image/jpeg"; data: string; preview: string };
 
 /** `model`, `preview` and `orders` are display-only: only role and content go back to the server. */
-type Turn = { role: "user" | "assistant"; content: string; model?: string; preview?: string; orders?: OrderDraft[] };
+type Turn = {
+  role: "user" | "assistant";
+  content: string;
+  model?: string;
+  preview?: string;
+  orders?: OrderDraft[];
+  watches?: Watch[];
+};
 
-const SUGGESTIONS = ["What's the SOL price right now?", "Tell me about JUP", "Buy $10 of SOL"];
+const SUGGESTIONS = [
+  "What's the SOL price right now?",
+  "Tell me about JUP",
+  "Buy $10 of SOL",
+  "Tell me if SOL drops 5% and have a $20 buy ready",
+  "Review my trades",
+];
 const IMAGE_PROMPT = "Read this chart: trend, key levels, and what would prove the read wrong.";
 const MAX_SIDE = 1600;
 
@@ -37,7 +51,8 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const { tradeContext } = useTrading();
+  const { tradeContext, journalDigest } = useTrading();
+  const { addWatches } = useWatchers();
 
   async function attach(file: File | undefined | null) {
     if (!file) return;
@@ -67,6 +82,7 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
           messages: next.map(({ role, content }) => ({ role, content })),
           ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
           trade: tradeContext(),
+          journal: journalDigest(),
         }),
       });
       const data = (await res.json()) as {
@@ -74,10 +90,15 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
         model?: string;
         focus?: string;
         orders?: OrderDraft[];
+        watches?: Watch[];
         error?: string;
       };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setTurns([...next, { role: "assistant", content: data.reply, model: data.model, orders: data.orders }]);
+      setTurns([
+        ...next,
+        { role: "assistant", content: data.reply, model: data.model, orders: data.orders, watches: data.watches },
+      ]);
+      if (data.watches?.length) addWatches(data.watches);
       if (data.focus) onFocusToken?.(data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
@@ -138,6 +159,12 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
             {t.preview && <img className="shot" src={t.preview} alt="Attached chart" />}
             <p>{t.content}</p>
             {t.model && <small className="model">{t.model}</small>}
+            {t.watches?.map((w) => (
+              <p key={w.id} className="watch-set">
+                Watching {w.symbol} {w.direction} ${w.level}
+                {w.order ? `, ${w.order.side} order ready when it fires` : ""}. See Watchers.
+              </p>
+            ))}
             {t.orders?.map((o) => <OrderCard key={o.id} draft={o} />)}
           </div>
         ))}

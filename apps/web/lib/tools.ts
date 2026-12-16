@@ -1,8 +1,9 @@
 import "server-only";
 import { getSolPrice } from "@valine/price";
 import { randomUUID } from "node:crypto";
-import { resolveToken } from "./jupiter";
-import type { OrderDraft, TradeContext } from "./order-types";
+import { getPrices, resolveToken } from "./jupiter";
+import { checkWatchLevel, reviewTrade } from "@valine/risk";
+import type { JournalDigest, OrderDraft, TradeContext, Watch, WatchOrder } from "./order-types";
 import { quote, sizeOrder, type ProposeArgs } from "./orders";
 
 /** One message of the conversation, as the browser sends it. */
@@ -37,6 +38,18 @@ Orders:
   suggest a size that fits or changing the limit in settings. Do not try to split the trade to get around
   a limit. Don't propose an order the user didn't ask for; offer instead.
 - Tell the user whether they are in paper mode (simulated fills, the default) or live mode.
+- When the invalidation is a price level for the traded token, also pass invalidationPrice (USD), so the
+  journal can check the thesis later.
+
+Watchers:
+- "Tell me if SOL drops below $180" -> create_watch. "...and have a $20 buy ready" -> create_watch with
+  an order. A watch only alerts the user in the app (while it is open) and, if it carries an order,
+  prepares a preview card when it fires. It never trades. Say both of these when you set one.
+- If create_watch refuses because the price is already past the level, say so and ask what they meant.
+
+Reviewing trades:
+- "How are my trades doing?" / "review my trades" -> review_trades. Report each trade's P&L since entry
+  and whether its thesis held or was invalidated, then a one-line summary. Be honest about losers.
 
 Every view or trade idea you give must end with a line starting "What would prove this wrong:" that
 names a concrete level, event or condition that would invalidate it. Keep answers short. Ideas are not
@@ -50,6 +63,10 @@ export interface ToolContext {
   trade: TradeContext;
   /** Order previews proposed this turn, shown to the user as cards. */
   orders: OrderDraft[];
+  /** Watches created this turn; the browser stores and runs them. */
+  watches: Watch[];
+  /** The user's recent filled trades, from the browser's journal. */
+  journal: JournalDigest[];
 }
 
 /**
@@ -98,6 +115,8 @@ export const getTokenInfoTool: ChatTool = {
 };
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const positive = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+const MAX_WATCHES_PER_TURN = 5;
 
 export const proposeOrderTool: ChatTool = {
   name: "propose_order",
@@ -115,6 +134,10 @@ export const proposeOrderTool: ChatTool = {
       quote: { type: "string", enum: ["USDC", "SOL"], description: "Pay with (buy) or receive (sell). Default USDC." },
       thesis: { type: "string", description: "One sentence: why this trade." },
       invalidation: { type: "string", description: "What would prove the thesis wrong (a level, event or condition)." },
+      invalidationPrice: {
+        type: "number",
+        description: "Optional: the token's USD price at which the thesis is wrong (below it for a buy, above it for a sell).",
+      },
     },
     required: ["side", "token", "thesis", "invalidation"],
     additionalProperties: false,
@@ -140,6 +163,7 @@ export const proposeOrderTool: ChatTool = {
       symbol: sized.symbol,
       thesis: str(args.thesis, 400),
       invalidation: str(args.invalidation, 400),
+      invalidationPrice: positive(args.invalidationPrice),
     };
     ctx.orders.push(draft);
     return {
@@ -157,7 +181,149 @@ export const proposeOrderTool: ChatTool = {
   },
 };
 
-export const TOOLS: ChatTool[] = [getTokenInfoTool, getSolPriceTool, proposeOrderTool];
+export const createWatchTool: ChatTool = {
+  name: "create_watch",
+  description:
+    "Set a price watcher on a Solana token: alert the user when its USD price crosses a level, and optionally " +
+    "prepare an order card (same risk checks, user still confirms and signs) when it fires. Runs in the " +
+    "user's browser while the app is open. Refuses a level the price has already crossed.",
+  parameters: {
+    type: "object",
+    properties: {
+      token: { type: "string", description: "Symbol, name or mint." },
+      direction: {
+        type: "string",
+        enum: ["above", "below"],
+        description: "Fire when the price rises to or above, or falls to or below, the level.",
+      },
+      level: { type: "number", description: "USD price level." },
+      note: { type: "string", description: "Short reason for the watch, shown with the alert." },
+      order: {
+        type: "object",
+        description: "Optional order to prepare when the watch fires.",
+        properties: {
+          side: { type: "string", enum: ["buy", "sell"] },
+          amountUsd: { type: "number", description: "Size in USD (buys)." },
+          amountTokens: { type: "number", description: "Tokens to sell (sells only)." },
+          quote: { type: "string", enum: ["USDC", "SOL"] },
+          thesis: { type: "string" },
+          invalidation: { type: "string" },
+          invalidationPrice: { type: "number" },
+        },
+        required: ["side", "thesis", "invalidation"],
+      },
+    },
+    required: ["token", "direction", "level"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    if (ctx.watches.length >= MAX_WATCHES_PER_TURN) return { error: "Too many watches in one message." };
+    const direction = args.direction === "above" || args.direction === "below" ? args.direction : null;
+    const level = positive(args.level);
+    if (!direction || level === null) return { error: "direction must be above or below, and level a positive price." };
+    const query = str(args.token, 64);
+    const found = await resolveToken(query);
+    if (!found) return { error: `No Solana token found for "${query}".` };
+    const { mint, symbol } = found.token;
+    const live = (await getPrices([mint]).catch(() => ({}) as Record<string, number>))[mint] ?? null;
+    const problem = checkWatchLevel(direction, level, live ?? NaN);
+    if (problem) return { refused: true, reason: problem, livePrice: live };
+
+    let order: WatchOrder | undefined;
+    const o = args.order as Record<string, unknown> | undefined;
+    if (o && (o.side === "buy" || o.side === "sell")) {
+      const amountUsd = positive(o.amountUsd);
+      const amountTokens = positive(o.amountTokens);
+      if ((amountUsd === null) === (amountTokens === null)) {
+        return { error: "The watch's order needs exactly one of amountUsd or amountTokens." };
+      }
+      if (amountUsd !== null && amountUsd > ctx.trade.settings.maxTradeUsd) {
+        return {
+          refused: true,
+          reason: `$${amountUsd} is over the user's max trade size of $${ctx.trade.settings.maxTradeUsd}.`,
+        };
+      }
+      order = {
+        side: o.side,
+        ...(amountUsd !== null && { amountUsd }),
+        ...(amountTokens !== null && { amountTokens }),
+        ...((o.quote === "USDC" || o.quote === "SOL") && { quote: o.quote }),
+        thesis: str(o.thesis, 400),
+        invalidation: str(o.invalidation, 400),
+        invalidationPrice: positive(o.invalidationPrice),
+      };
+    }
+    ctx.focus = symbol;
+    const watch: Watch = {
+      id: randomUUID(),
+      mint,
+      symbol,
+      direction,
+      level,
+      priceAtCreate: live,
+      note: str(args.note, 200),
+      createdAt: Date.now(),
+      triggeredAt: null,
+      ...(order && { order }),
+    };
+    ctx.watches.push(watch);
+    return {
+      watching: `${symbol} ${direction} $${level}`,
+      livePrice: live,
+      preparesOrder: order
+        ? `${order.side} ${order.amountUsd ? `$${order.amountUsd}` : `${order.amountTokens} ${symbol}`}`
+        : null,
+      note: "Saved in the user's browser. Alerts only while the app is open; an order is a preview to confirm, never automatic.",
+    };
+  },
+};
+
+export const reviewTradesTool: ChatTool = {
+  name: "review_trades",
+  description:
+    "Review the user's recent filled trades from their journal against live prices: P&L since entry for each, " +
+    "and whether its thesis still holds or the invalidation level was hit.",
+  parameters: {
+    type: "object",
+    properties: { symbol: { type: "string", description: "Optional: only trades in this token." } },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const only = str(args.symbol, 20).toUpperCase();
+    const trades = ctx.journal.filter((t) => !only || t.symbol.toUpperCase() === only);
+    if (trades.length === 0) return { trades: [], note: "No filled trades with a recorded entry price in the journal yet." };
+    const marks = await getPrices(trades.map((t) => t.mint));
+    return {
+      checkedAt: new Date().toISOString(),
+      trades: trades.map((t) => {
+        const mark = marks[t.mint] ?? null;
+        const r = reviewTrade({
+          side: t.side,
+          entryPrice: t.entryPrice,
+          mark,
+          invalidationPrice: t.invalidationPrice,
+          alreadyInvalidated: t.invalidated,
+        });
+        return {
+          symbol: t.symbol,
+          side: t.side,
+          mode: t.mode,
+          at: new Date(t.at).toISOString(),
+          usd: Number(t.usd.toFixed(2)),
+          entryPrice: t.entryPrice,
+          price: mark,
+          pnlPct: r.pnlPct === null ? null : Number(r.pnlPct.toFixed(2)),
+          verdict: r.verdict,
+          thesis: t.thesis,
+          invalidation: t.invalidation,
+        };
+      }),
+    };
+  },
+};
+
+export const TOOLS: ChatTool[] = [getTokenInfoTool, getSolPriceTool, proposeOrderTool, createWatchTool, reviewTradesTool];
+
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */
 export async function runTool(

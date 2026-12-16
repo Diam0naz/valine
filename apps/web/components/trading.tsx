@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { DEFAULT_RISK, normalizeSettings, spentSince, startOfDay, type RiskSettings } from "@valine/risk";
-import type { JournalEntry, TradeContext } from "@/lib/order-types";
+import type { JournalDigest, JournalEntry, TradeContext } from "@/lib/order-types";
 
 /**
  * Client-side trading state: risk settings, paper/live mode, the local trade journal
@@ -27,6 +27,9 @@ interface Trading {
   setPaper: (paper: boolean) => void;
   journal: JournalEntry[];
   addEntry: (e: JournalEntry) => void;
+  updateEntry: (id: string, patch: Partial<JournalEntry>) => void;
+  /** Recent filled trades with an entry price, for the chat's review_trades tool. */
+  journalDigest: () => JournalDigest[];
   /** USD traded today in the current mode. */
   spentToday: number;
   walletUsd: number | null;
@@ -118,6 +121,30 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     journalRef.current = [e, ...journalRef.current].slice(0, 500);
     setJournal(journalRef.current);
   }, []);
+  const updateEntry = useCallback((id: string, patch: Partial<JournalEntry>) => {
+    journalRef.current = journalRef.current.map((e) => (e.id === id ? { ...e, ...patch } : e));
+    setJournal(journalRef.current);
+  }, []);
+  const journalDigest = useCallback(
+    (): JournalDigest[] =>
+      journalRef.current
+        .filter((e) => e.status === "filled" && e.mint && e.entryPrice)
+        .slice(0, 30)
+        .map((e) => ({
+          symbol: e.symbol,
+          mint: e.mint!,
+          side: e.side,
+          entryPrice: e.entryPrice!,
+          usd: e.usd,
+          at: e.at,
+          mode: e.mode,
+          thesis: e.thesis,
+          invalidation: e.invalidation,
+          invalidationPrice: e.invalidationPrice ?? null,
+          invalidated: !!e.invalidatedAt,
+        })),
+    [],
+  );
   const refreshWallet = useCallback(() => setWalletTick((t) => t + 1), []);
 
   const tradeContext = useCallback(
@@ -138,6 +165,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setPaper,
     journal,
     addEntry,
+    updateEntry,
+    journalDigest,
     spentToday,
     walletUsd,
     refreshWallet,

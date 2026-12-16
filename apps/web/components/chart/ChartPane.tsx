@@ -13,6 +13,7 @@ import {
   type CandlestickData,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LogicalRange,
   type MouseEventParams,
@@ -42,7 +43,15 @@ function toVolumeData(candles: Candle[], theme: ChartTheme): HistogramData[] {
   }));
 }
 
-export function ChartPane({ feed, symbol }: { feed: CandleFeed; symbol: string }) {
+/** A horizontal price line: a watch level, an entry, or an invalidation level. */
+export interface ChartLine {
+  price: number;
+  tone: "up" | "down" | "accent";
+  title: string;
+  dotted?: boolean;
+}
+
+export function ChartPane({ feed, symbol, lines = [] }: { feed: CandleFeed; symbol: string; lines?: ChartLine[] }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const countdownRef = useRef<HTMLDivElement | null>(null);
@@ -206,6 +215,28 @@ export function ChartPane({ feed, symbol }: { feed: CandleFeed; symbol: string }
     }, 500);
     return () => clearInterval(timer);
   }, [feed]);
+
+  /* ----- price lines (from the terminal's order / position lines) ------- */
+
+  const linesKey = JSON.stringify(lines);
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    const t = readChartTheme();
+    const made: IPriceLine[] = (JSON.parse(linesKey) as ChartLine[]).map((l) =>
+      series.createPriceLine({
+        price: l.price,
+        color: l.tone === "up" ? t.up : l.tone === "down" ? t.down : t.accent,
+        lineWidth: 1,
+        lineStyle: l.dotted ? LineStyle.SparseDotted : LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: l.title,
+      }),
+    );
+    return () => {
+      for (const l of made) series.removePriceLine(l);
+    };
+  }, [linesKey]);
 
   return (
     <div className="chart-pane">
