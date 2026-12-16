@@ -66,6 +66,15 @@ importers:
         specifier: ^5
         version: 5.9.3
 
+  packages/risk:
+    devDependencies:
+      '@types/node':
+        specifier: ^22
+        version: 22.20.8
+      typescript:
+        specifier: ^5
+        version: 5.9.3
+
 packages:
 
   '@anthropic-ai/sdk@1.21.0':
