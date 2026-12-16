@@ -2,8 +2,14 @@
 // the shared socket unchanged, the provider trimmed to candles. Public endpoints, no API key.
 import type { Candle, CandleProvider, ConnectionStatus, Timeframe, Unsubscribe } from "./types";
 
-const REST = "https://api.binance.com/api/v3";
-const WS = "wss://stream.binance.com:9443/stream";
+// Binance blocks some regions (the US among them) on api.binance.com. The
+// market-data-only mirrors serve the same public klines and streams, so fall
+// back to them and remember whichever host answered.
+const HOSTS = [
+  { rest: "https://api.binance.com/api/v3", ws: "wss://stream.binance.com:9443/stream" },
+  { rest: "https://data-api.binance.vision/api/v3", ws: "wss://data-stream.binance.vision/stream" },
+] as const;
+let hostIndex = 0;
 
 /**
  * One shared multiplexed socket for the whole app. Streams are refcounted:
@@ -40,10 +46,12 @@ class BinanceSocket {
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) return;
     this.closedByUser = false;
     this.setStatus("connecting");
-    const ws = new WebSocket(WS);
+    const ws = new WebSocket(HOSTS[hostIndex]!.ws);
     this.ws = ws;
+    let opened = false;
 
     ws.onopen = () => {
+      opened = true;
       this.backoff = 500;
       this.setStatus("live");
       const streams = [...this.listeners.keys()];
@@ -65,6 +73,8 @@ class BinanceSocket {
     ws.onclose = () => {
       this.ws = null;
       if (this.closedByUser) return;
+      // Never opened: likely blocked here, so try the other host next time.
+      if (!opened) hostIndex = (hostIndex + 1) % HOSTS.length;
       this.setStatus("down");
       if (this.listeners.size > 0) this.scheduleReconnect();
     };
@@ -145,8 +155,27 @@ export class BinanceProvider implements CandleProvider {
     from: number,
     to: number,
   ): Promise<Candle[]> {
-    const url = `${REST}/klines?symbol=${symbol.toUpperCase()}&interval=${tf}&startTime=${from * 1000}&endTime=${to * 1000}&limit=1000`;
-    const res = await fetch(url);
+    const query = `klines?symbol=${symbol.toUpperCase()}&interval=${tf}&startTime=${from * 1000}&endTime=${to * 1000}&limit=1000`;
+    let res: Response | null = null;
+    let lastError: unknown = null;
+    // Start at the host that last worked, then try the others.
+    for (let i = 0; i < HOSTS.length; i++) {
+      const idx = (hostIndex + i) % HOSTS.length;
+      try {
+        const r = await fetch(`${HOSTS[idx]!.rest}/${query}`);
+        // 403/451 mean a regional block: try the next host. Anything else is final.
+        if (r.status === 403 || r.status === 451) {
+          lastError = new Error(`Binance klines ${r.status}`);
+          continue;
+        }
+        hostIndex = idx;
+        res = r;
+        break;
+      } catch (e) {
+        lastError = e; // network failure or CORS block
+      }
+    }
+    if (!res) throw lastError instanceof Error ? lastError : new Error("Binance unreachable");
     if (!res.ok) throw new Error(`Binance klines ${res.status}`);
     const rows = (await res.json()) as BinanceKline[];
     return rows.map((r) => ({
