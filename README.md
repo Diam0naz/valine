@@ -1,6 +1,8 @@
 # Valine
 
-Solana app: an Anchor program plus a Next.js web app in one pnpm monorepo.
+Spot trading on Solana by chat: ask about a token or drop a chart screenshot, get an explained
+trade idea, and place a Jupiter swap that respects your limits. You sign every trade.
+An Anchor program and a Next.js web app in one pnpm monorepo.
 
 ## Phase 0
 
@@ -8,12 +10,25 @@ Solana app: an Anchor program plus a Next.js web app in one pnpm monorepo.
 - [x] Wallet connect (Solana wallet adapter; Phantom, Solflare, Backpack via Wallet Standard)
 - [x] Chat that quotes a live SOL price (Gemini, Claude fallback, + a `get_sol_price` tool)
 
+## MVP (v1)
+
+- [x] Chart panel beside the chat: Binance public candles, lightweight-charts 4.2 (ported from attention-fi)
+- [x] Chat tools: Jupiter token info and prices, chart screenshot reading; every idea says what would prove it wrong
+- [x] Chat to order: preview card (amounts, price impact, fee, route); nothing runs until Confirm, and live trades are signed in your wallet
+- [x] Risk rails (`packages/risk`): max per trade, daily cap, wallet-share warning; on by default, editable
+- [x] Paper mode on by default: same flow, simulated fills, no signing
+- [x] Optional referral fee on Jupiter orders
+- [x] Trade journal with a "why" note per order (browser storage)
+
+Later: limit orders, Postgres, Tokkenly.
+
 ## Layout
 
 ```
 programs/valine/     Anchor program (Rust, LiteSVM tests)
-apps/web/            Next.js app: wallet connect + chat UI, /api/chat, /api/price
+apps/web/            Next.js app: chart + chat + journal, /api/chat, /api/order, /api/execute, /api/wallet
 packages/price/      @valine/price: live SOL/USD (Jupiter, CoinGecko fallback)
+packages/risk/       @valine/risk: pure, unit-tested risk rails
 ```
 
 ## Prerequisites
@@ -37,7 +52,7 @@ cp .env.example apps/web/.env.local   # then set GEMINI_API_KEY and/or ANTHROPIC
 | `pnpm build:program` | `anchor build` |
 | `pnpm test:program` | Build the program and run its LiteSVM tests |
 
-## How the chat gets the price
+## How the chat works
 
 `/api/chat` tries a free Gemini model first and falls back to Claude
 (`claude-opus-5-5`, paid) when Gemini isn't configured or fails:
@@ -49,9 +64,60 @@ cp .env.example apps/web/.env.local   # then set GEMINI_API_KEY and/or ANTHROPIC
    A blocked or empty reply counts as a failure.
 2. **Claude**, on any Gemini failure, through the SDK's tool runner.
 
-Both providers get the same system prompt and one tool, `get_sol_price`
-(`apps/web/lib/tools.ts`). When the model calls it, the server runs
-`getSolPrice()` from `@valine/price` and hands back the result, so every quoted
-price is live, with its source and timestamp. The response is
-`{ reply, provider, model }`, and the chat shows the model name under each
-reply. API keys stay on the server.
+Both providers get the same system prompt and tools (`apps/web/lib/tools.ts`):
+`get_token_info` (Jupiter Tokens and Price APIs), `get_sol_price` (`@valine/price`) and
+`propose_order` (see below). Quoted prices come from these tools, with their time. A chart
+screenshot dropped into the chat goes to the model with the newest message (Gemini vision,
+Claude as fallback). The response is `{ reply, provider, model, focus, orders }`, and the chat
+shows the model name under each reply. API keys stay on the server.
+
+## How trading works
+
+1. **Ask.** "Buy $10 of SOL" makes the model call `propose_order`. The server sizes it (USD or
+   token amount; buys pay USDC by default), prices it with Jupiter's Price API, checks the risk
+   rails, and asks Jupiter's `/swap/v2/order` for a quote **without a taker**, so no transaction
+   exists yet. The chat shows a preview card: amounts, price, price impact, fee, route, warnings,
+   and an editable "why" note.
+2. **Confirm.** `/api/order` checks the rails again with today's spend and asks for a fresh order.
+   If the price moved more than 2% from the preview, the card shows the new numbers and asks again.
+   - **Paper mode (default):** the fresh quote is recorded as a simulated fill. Nothing is signed or sent.
+   - **Live mode:** Jupiter returns an unsigned transaction; your wallet shows it and you approve
+     or reject it. `/api/execute` forwards the signed bytes to Jupiter's `/swap/v2/execute`.
+     The server never holds keys and cannot sign.
+3. **Journal.** Every confirmed order is saved with its "why" note in this browser (localStorage).
+
+Switching to live mode asks for confirmation first. Trading is on Solana mainnet through Jupiter.
+
+### Risk rails
+
+`packages/risk` holds pure functions with unit tests (`pnpm --filter @valine/risk test`).
+
+| Rail | Default | Effect |
+|---|---|---|
+| Max per trade | $50 | Order refused above it |
+| Daily cap | $200 | Order refused if today's total would pass it (buys and sells both count; resets at local midnight) |
+| Wallet share | 20% | Warning when one trade is above this share of the wallet's mainnet value |
+
+The rails run when the chat builds an order, in the browser on the card, and on the server at
+Confirm. Paper and live spend are counted separately. Change them under the PAPER/LIVE badge in
+the header. Limits and the journal live in the browser for now, so they are per device.
+
+### Referral fee
+
+Set `JUPITER_REFERRAL_ACCOUNT` and `JUPITER_REFERRAL_FEE_BPS` (50-255, default 50) to add
+Valine's fee to every order. Before that pays out, the referral account must exist, along with
+its token accounts for the fee mints (at least SOL and USDC), created with the Jupiter Referral
+dashboard or `@jup-ag/referral-sdk`. While the account isn't initialized, Jupiter rejects orders
+that name it, so Valine retries without the fee and logs a warning. Jupiter keeps 20% of the fee.
+
+### Chart
+
+Candles come from Binance's public REST and websocket APIs (no key), as `<SYMBOL>USDT` pairs. The
+chart follows the token the chat looks up; tokens without a Binance market show a note and can still
+be quoted and traded through Jupiter.
+
+### Model timeouts
+
+Each Gemini call is capped at 30 s and a whole Gemini turn at 70 s; a model that hangs or is
+overloaded is skipped for a minute. Then Claude answers, so `/api/chat` allows 120 s.
+
