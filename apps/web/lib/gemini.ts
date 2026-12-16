@@ -31,8 +31,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // Beyond liqline: a model that hangs (seen here for over 3 minutes) is cut off and
 // skipped like an overloaded one, and the whole Gemini turn has a time budget, so the
 // Claude fallback still has time to answer inside the route's maxDuration.
-const CALL_TIMEOUT_MS = 20_000;
-const TURN_BUDGET_MS = 50_000;
+const CALL_TIMEOUT_MS = 30_000;
+const TURN_BUDGET_MS = 70_000;
 const stalled = (e: unknown) =>
   e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /fetch failed/i.test(e.message));
 
@@ -60,6 +60,7 @@ async function generate(
     for (let attempt = 0; attempt < RETRIES; attempt++) {
       const left = deadline - Date.now();
       if (left < 1_000) throw new Error(`Gemini ran out of its ${TURN_BUDGET_MS / 1000}s budget`, { cause: last });
+      const started = Date.now();
       try {
         const res = await ai.models.generateContent({
           ...req,
@@ -70,6 +71,8 @@ async function generate(
         return res;
       } catch (e) {
         last = e;
+        const why = e instanceof ApiError ? `HTTP ${e.status}` : e instanceof Error ? e.name : String(e);
+        console.warn(`[gemini] ${model} attempt ${attempt + 1} failed after ${Date.now() - started}ms: ${why}`);
         if (stalled(e)) break; // don't wait on a hung model twice: cool it and try the next
         if (!transient(e)) throw e;
         await sleep(800 * (attempt + 1));

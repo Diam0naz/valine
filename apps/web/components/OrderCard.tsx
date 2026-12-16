@@ -1,0 +1,263 @@
+"use client";
+
+import { useState } from "react";
+import { VersionedTransaction } from "@solana/web3.js";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { checkTrade } from "@valine/risk";
+import type { JournalEntry, OrderDraft, OrderPreview } from "@/lib/order-types";
+import { useTrading } from "./trading";
+
+/** Stop and show the new numbers if the fresh quote at Confirm is this much worse than the preview. */
+const MAX_DRIFT = 0.02;
+
+type State =
+  | { kind: "idle" }
+  | { kind: "working"; step: string }
+  | { kind: "moved"; fresh: OrderPreview }
+  | { kind: "done"; entry: JournalEntry }
+  | { kind: "error"; message: string; violations?: string[] }
+  | { kind: "dismissed" };
+
+const fmt = (n: number, max = 6) => n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? Math.min(max, 4) : max });
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function fromBase64(b64: string): Uint8Array {
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+export function OrderCard({ draft }: { draft: OrderDraft }) {
+  const trading = useTrading();
+  const { publicKey, signTransaction } = useWallet();
+  const [why, setWhy] = useState(`${draft.thesis}\nWrong if: ${draft.invalidation}`);
+  const [state, setState] = useState<State>({ kind: "idle" });
+  const paper = trading.settings.paper;
+
+  // Re-check the rails in the browser too: spend may have changed since the preview.
+  const local = checkTrade(
+    { tradeUsd: draft.usd, spentTodayUsd: trading.spentToday, walletUsd: trading.walletUsd },
+    trading.settings.risk,
+  );
+  const tokenPrice = draft.side === "buy" ? draft.usd / draft.outAmount : draft.usd / draft.inAmount;
+
+  async function confirm(acceptMoved?: OrderPreview) {
+    if (!paper && (!publicKey || !signTransaction)) {
+      setState({ kind: "error", message: "Connect a wallet that can sign, or turn paper mode back on." });
+      return;
+    }
+    setState({ kind: "working", step: "Getting a fresh quote…" });
+    try {
+      const res = await fetch("/api/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          inputMint: draft.input.mint,
+          outputMint: draft.output.mint,
+          amountRaw: draft.amountRaw,
+          trade: trading.tradeContext(),
+        }),
+      });
+      const data = (await res.json()) as {
+        preview?: OrderPreview;
+        transaction?: string;
+        requestId?: string;
+        refused?: boolean;
+        violations?: string[];
+        error?: string;
+      };
+      if (data.refused) {
+        setState({ kind: "error", message: "Refused by your risk limits.", violations: data.violations });
+        return;
+      }
+      if (!res.ok || !data.preview) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const fresh = data.preview;
+
+      const reference = acceptMoved ?? draft;
+      if (fresh.outAmount < reference.outAmount * (1 - MAX_DRIFT)) {
+        setState({ kind: "moved", fresh });
+        return;
+      }
+
+      const base = {
+        id: draft.id,
+        at: Date.now(),
+        side: draft.side,
+        symbol: draft.symbol,
+        input: fresh.input,
+        output: fresh.output,
+        why: why.trim(),
+      };
+
+      if (paper) {
+        // Simulated fill at the fresh quote. Nothing is signed or sent.
+        const entry: JournalEntry = {
+          ...base,
+          mode: "paper",
+          inAmount: fresh.inAmount,
+          outAmount: fresh.outAmount,
+          usd: fresh.usd,
+          status: "filled",
+        };
+        trading.addEntry(entry);
+        setState({ kind: "done", entry });
+        return;
+      }
+
+      // Live: the user's wallet signs; the server only forwards the signed bytes to Jupiter.
+      if (!data.transaction || !data.requestId) throw new Error("Jupiter returned no transaction to sign.");
+      setState({ kind: "working", step: "Approve the transaction in your wallet…" });
+      const tx = VersionedTransaction.deserialize(fromBase64(data.transaction));
+      const signed = await signTransaction!(tx);
+      setState({ kind: "working", step: "Sending…" });
+      const exec = await fetch("/api/execute", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ signedTransaction: toBase64(signed.serialize()), requestId: data.requestId }),
+      });
+      const result = (await exec.json()) as {
+        status?: string;
+        signature?: string;
+        error?: string;
+        code?: number;
+        totalInputAmount?: string;
+        totalOutputAmount?: string;
+      };
+      const filled = result.status === "Success";
+      const entry: JournalEntry = {
+        ...base,
+        mode: "live",
+        inAmount: result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** fresh.input.decimals : fresh.inAmount,
+        outAmount: result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** fresh.output.decimals : fresh.outAmount,
+        usd: fresh.usd,
+        status: filled ? "filled" : "failed",
+        signature: result.signature,
+        error: filled ? undefined : (result.error ?? `Jupiter code ${result.code ?? "unknown"}`),
+      };
+      trading.addEntry(entry);
+      trading.refreshWallet();
+      setState(filled ? { kind: "done", entry } : { kind: "error", message: entry.error! });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState({ kind: "error", message: /reject|denied|cancel/i.test(msg) ? "You cancelled the signature. Nothing was sent." : msg });
+    }
+  }
+
+  if (state.kind === "dismissed") return <p className="order-card dismissed muted">Order dismissed.</p>;
+
+  const busy = state.kind === "working";
+  const done = state.kind === "done";
+
+  return (
+    <div className={`order-card ${draft.side}`}>
+      <div className="order-head">
+        <strong>
+          {draft.side === "buy" ? "Buy" : "Sell"} {draft.symbol}
+        </strong>
+        <span className={`mode ${paper ? "paper" : "live"}`}>{paper ? "PAPER" : "LIVE"}</span>
+      </div>
+      <dl>
+        <dt>You pay</dt>
+        <dd>
+          {fmt(draft.inAmount)} {draft.input.symbol} <span className="muted">≈ {usd(draft.usd)}</span>
+        </dd>
+        <dt>You get (quote)</dt>
+        <dd>
+          {fmt(draft.outAmount)} {draft.output.symbol}
+        </dd>
+        <dt>Price</dt>
+        <dd>
+          {draft.symbol} ≈ ${fmt(tokenPrice, 8)}
+        </dd>
+        <dt>Price impact</dt>
+        <dd className={draft.priceImpactPct !== null && Math.abs(draft.priceImpactPct) > 1 ? "warn" : ""}>
+          {draft.priceImpactPct === null ? "—" : `${draft.priceImpactPct.toFixed(3)}%`}
+        </dd>
+        <dt>Fee</dt>
+        <dd>
+          {draft.feeBps === null ? "—" : `${(draft.feeBps / 100).toFixed(2)}%`}
+          {draft.feeSymbol && draft.feeBps !== null && <span className="muted"> in {draft.feeSymbol}</span>}
+          {draft.referralFeeBps !== null && (
+            <span className="muted"> · includes Valine fee {(draft.referralFeeBps / 100).toFixed(2)}%</span>
+          )}
+        </dd>
+        <dt>Route</dt>
+        <dd>
+          {draft.route.join(" → ") || "—"}
+          {draft.router && <span className="muted"> ({draft.router})</span>}
+        </dd>
+      </dl>
+      {[...draft.warnings, ...local.warnings.filter((w) => w.code === "wallet_share").map((w) => w.message)]
+        .filter((w, i, all) => all.indexOf(w) === i)
+        .map((w) => (
+          <p key={w} className="order-warning">
+            ⚠ {w}
+          </p>
+        ))}
+      {!local.ok &&
+        local.violations.map((v) => (
+          <p key={v.code} className="order-violation">
+            ✕ {v.message}
+          </p>
+        ))}
+      <label className="why">
+        Why (saved in your journal)
+        <textarea value={why} onChange={(e) => setWhy(e.target.value)} rows={3} maxLength={1000} disabled={busy || done} />
+      </label>
+
+      {state.kind === "moved" && (
+        <div className="order-moved">
+          <p>
+            The price moved since the preview: you would now get {fmt(state.fresh.outAmount)} {state.fresh.output.symbol} (was{" "}
+            {fmt(draft.outAmount)}).
+          </p>
+          <button className="confirm" onClick={() => void confirm(state.fresh)}>
+            Confirm at the new price
+          </button>
+        </div>
+      )}
+      {state.kind === "working" && <p className="muted">{state.step}</p>}
+      {state.kind === "error" && (
+        <div className="order-error">
+          <p>{state.message}</p>
+          {state.violations?.map((v) => <p key={v}>✕ {v}</p>)}
+        </div>
+      )}
+      {done && (
+        <p className="order-done">
+          {state.entry.mode === "paper" ? "Paper fill" : "Filled"}: {fmt(state.entry.inAmount)} {state.entry.input.symbol} →{" "}
+          {fmt(state.entry.outAmount)} {state.entry.output.symbol}
+          {state.entry.signature && (
+            <>
+              {" · "}
+              <a href={`https://solscan.io/tx/${state.entry.signature}`} target="_blank" rel="noreferrer">
+                view transaction
+              </a>
+            </>
+          )}
+        </p>
+      )}
+
+      {!done && state.kind !== "moved" && (
+        <div className="order-actions">
+          <button className="confirm" disabled={busy || !local.ok} onClick={() => void confirm()}>
+            {paper ? "Confirm paper trade" : "Confirm & sign"}
+          </button>
+          <button className="dismiss" disabled={busy} onClick={() => setState({ kind: "dismissed" })}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {!done && (
+        <p className="fine muted">
+          {paper
+            ? "Paper mode: Confirm takes a fresh quote and records a simulated fill. Nothing is signed or sent."
+            : "Confirm takes a fresh quote; your wallet then shows the transaction for you to approve or reject."}
+        </p>
+      )}
+    </div>
+  );
+}

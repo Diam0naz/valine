@@ -136,3 +136,49 @@ button:disabled { opacity: 0.5; cursor: default; }
 .attachment img { display: block; max-height: 72px; border-radius: 6px; border: 1px solid var(--line); }
 .attachment button { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: var(--line); color: var(--text); cursor: pointer; line-height: 1; }
 .attach { flex: none; width: 40px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); font-size: 20px; cursor: pointer; }
+
+/* ---------- header, settings ---------- */
+.header-right { display: flex; align-items: flex-start; gap: 12px; }
+.mode { display: inline-block; padding: 1px 6px; border-radius: 4px; font: 600 11px ui-monospace, monospace; letter-spacing: 0.04em; }
+.mode.paper { background: #2a2f1d; color: #d7e58f; }
+.mode.live { background: #3a1d20; color: #ff9aa0; }
+.settings { position: relative; font-size: 13px; }
+.settings summary { cursor: pointer; display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); list-style: none; }
+.settings summary .muted { margin: 0; }
+.settings-body { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: 300px; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.settings-body label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.settings-body label.toggle { justify-content: flex-start; }
+.settings-body input[type="number"] { flex: none; width: 90px; padding: 4px 6px; }
+.settings-body button { align-self: flex-start; background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+
+/* ---------- layout: chart + journal | chat ---------- */
+.left { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ---------- order card ---------- */
+.order-card { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--tk-up); border-radius: 8px; background: var(--bg); white-space: normal; font-size: 14px; }
+.order-card.sell { border-left-color: var(--tk-down); }
+.order-card.dismissed { border-left-color: var(--line); }
+.order-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.order-card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0 0 8px; }
+.order-card dt { color: var(--muted); }
+.order-card dd { margin: 0; }
+.order-card .warn, .order-warning { color: #e5b84d; }
+.order-warning, .order-violation, .order-error p, .order-done, .order-moved p { margin: 4px 0; }
+.order-violation, .order-error { color: #ff9aa0; }
+.order-done { color: var(--tk-up); }
+.why { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.why textarea { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; resize: vertical; }
+.order-actions { display: flex; gap: 8px; margin-top: 6px; }
+.order-card button.confirm { background: var(--accent); color: #04130c; border: 0; border-radius: 6px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
+.order-card button.dismiss { background: none; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.order-card .fine { font-size: 11px; margin: 6px 0 0; }
+
+/* ---------- journal ---------- */
+.journal { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; }
+.journal h2 { margin: 0 0 8px; font-size: 15px; }
+.journal ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 280px; overflow-y: auto; }
+.journal li { padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.journal-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.journal-why { margin: 4px 0 0; white-space: pre-wrap; color: var(--tk-text-mid); }
+.journal a { color: var(--tk-accent); font-size: 12px; }

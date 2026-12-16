@@ -2,6 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { runClaude } from "./claude";
 import { runGemini } from "./gemini";
+import type { OrderDraft, TradeContext } from "./order-types";
 import type { ChatImage, ChatTurn, ToolContext } from "./tools";
 
 export type Provider = "gemini" | "claude";
@@ -11,6 +12,8 @@ export type ChatResult = {
   model: string;
   /** Symbol of the token the chat looked up last, for the chart. */
   focus?: string;
+  /** Order previews to show as cards. */
+  orders: OrderDraft[];
 };
 
 /** A failure the route can show the user as is. */
@@ -24,21 +27,21 @@ export class ChatError extends Error {
 }
 
 /** Gemini (free tier) first when GEMINI_API_KEY is set; Claude (paid) as the fallback. */
-export async function chat(turns: ChatTurn[], image?: ChatImage): Promise<ChatResult> {
+export async function chat(turns: ChatTurn[], trade: TradeContext, image?: ChatImage): Promise<ChatResult> {
   const geminiSetUp = !!process.env.GEMINI_API_KEY;
   if (geminiSetUp) {
     // A fresh context per attempt: nothing from a failed Gemini run leaks into Claude's answer.
-    const ctx: ToolContext = {};
+    const ctx: ToolContext = { trade, orders: [] };
     try {
-      return { ...(await runGemini(turns, image, ctx)), provider: "gemini", focus: ctx.focus };
+      return { ...(await runGemini(turns, image, ctx)), provider: "gemini", focus: ctx.focus, orders: ctx.orders };
     } catch (err) {
       console.error("[chat] Gemini failed, falling back to Claude:", err);
     }
   }
 
-  const ctx: ToolContext = {};
+  const ctx: ToolContext = { trade, orders: [] };
   try {
-    return { ...(await runClaude(turns, image, ctx)), provider: "claude", focus: ctx.focus };
+    return { ...(await runClaude(turns, image, ctx)), provider: "claude", focus: ctx.focus, orders: ctx.orders };
   } catch (err) {
     console.error("[chat] Claude failed:", err);
     const prefix = geminiSetUp ? "Gemini failed and " : "";

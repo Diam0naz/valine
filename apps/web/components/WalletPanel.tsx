@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { LAMPORTS_PER_SOL } from "@solana/web3.js";
-import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { useTrading } from "./trading";
 
 // The button reads window/wallet state, so render it on the client only.
 const WalletMultiButton = dynamic(
@@ -12,32 +11,18 @@ const WalletMultiButton = dynamic(
 );
 
 export function WalletPanel() {
-  const { connection } = useConnection();
   const { publicKey } = useWallet();
-  const [balance, setBalance] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!publicKey) {
-      setBalance(null);
-      return;
-    }
-    let cancelled = false;
-    connection
-      .getBalance(publicKey)
-      .then((lamports) => !cancelled && setBalance(lamports / LAMPORTS_PER_SOL))
-      .catch(() => !cancelled && setBalance(null));
-    return () => {
-      cancelled = true;
-    };
-  }, [connection, publicKey]);
+  const { walletUsd } = useTrading();
+  const address = publicKey?.toBase58();
 
   return (
     <div className="wallet">
       <WalletMultiButton />
-      {publicKey && (
+      {address && (
         <p className="muted">
-          {publicKey.toBase58().slice(0, 4)}…{publicKey.toBase58().slice(-4)}
-          {balance !== null && <> · {balance.toFixed(4)} SOL</>}
+          {address.slice(0, 4)}…{address.slice(-4)}
+          {/* Mainnet value (SOL + tokens Jupiter can price), used for the wallet-share warning. */}
+          {walletUsd !== null && <> · ${walletUsd.toFixed(2)} on mainnet</>}
         </p>
       )}
     </div>

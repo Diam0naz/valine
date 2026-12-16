@@ -1,6 +1,9 @@
 import "server-only";
 import { getSolPrice } from "@valine/price";
+import { randomUUID } from "node:crypto";
 import { resolveToken } from "./jupiter";
+import type { OrderDraft, TradeContext } from "./order-types";
+import { quote, sizeOrder, type ProposeArgs } from "./orders";
 
 /** One message of the conversation, as the browser sends it. */
 export type ChatTurn = { role: "user" | "assistant"; content: string };
@@ -24,6 +27,17 @@ Chart screenshots:
 - You cannot verify when or where the screenshot was taken; check the live price with get_token_info
   before treating the levels as current.
 
+Orders:
+- When the user asks to buy or sell (e.g. "buy $10 of SOL"), call propose_order with side, token, the
+  size (amountUsd, or amountTokens for sells), a one-sentence thesis and the invalidation. Buys are
+  paid in USDC unless the user says SOL; sells go to USDC unless they say SOL.
+- propose_order only shows the user a preview card. Nothing executes until the user presses Confirm
+  (and, in live mode, signs in their wallet). Never say a trade was placed or filled.
+- If propose_order refuses because of the user's risk limits, explain which limit and by how much, and
+  suggest a size that fits or changing the limit in settings. Do not try to split the trade to get around
+  a limit. Don't propose an order the user didn't ask for; offer instead.
+- Tell the user whether they are in paper mode (simulated fills, the default) or live mode.
+
 Every view or trade idea you give must end with a line starting "What would prove this wrong:" that
 names a concrete level, event or condition that would invalidate it. Keep answers short. Ideas are not
 financial advice: present them as scenarios for the user to decide on.`;
@@ -32,6 +46,10 @@ financial advice: present them as scenarios for the user to decide on.`;
 export interface ToolContext {
   /** Token the chat last looked up, so the UI can point the chart at it. */
   focus?: string;
+  /** Risk settings, today's spend, wallet value and mode from the browser. */
+  trade: TradeContext;
+  /** Order previews proposed this turn, shown to the user as cards. */
+  orders: OrderDraft[];
 }
 
 /**
@@ -79,7 +97,67 @@ export const getTokenInfoTool: ChatTool = {
   },
 };
 
-export const TOOLS: ChatTool[] = [getTokenInfoTool, getSolPriceTool];
+const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+export const proposeOrderTool: ChatTool = {
+  name: "propose_order",
+  description:
+    "Build a spot swap preview for the user to review: sizes the order, checks the user's risk limits " +
+    "(max trade size, daily cap, wallet share) and fetches a Jupiter quote with amounts, price impact, fee " +
+    "and route. Refuses when a limit is broken. Shows a card with a Confirm button; it does NOT execute.",
+  parameters: {
+    type: "object",
+    properties: {
+      side: { type: "string", enum: ["buy", "sell"] },
+      token: { type: "string", description: "Token to buy or sell: symbol, name or mint." },
+      amountUsd: { type: "number", description: "Trade size in USD. Use this for buys." },
+      amountTokens: { type: "number", description: "For sells only: how many tokens to sell." },
+      quote: { type: "string", enum: ["USDC", "SOL"], description: "Pay with (buy) or receive (sell). Default USDC." },
+      thesis: { type: "string", description: "One sentence: why this trade." },
+      invalidation: { type: "string", description: "What would prove the thesis wrong (a level, event or condition)." },
+    },
+    required: ["side", "token", "thesis", "invalidation"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const sized = await sizeOrder({
+      side: args.side as ProposeArgs["side"],
+      token: str(args.token, 64),
+      amountUsd: typeof args.amountUsd === "number" ? args.amountUsd : undefined,
+      amountTokens: typeof args.amountTokens === "number" ? args.amountTokens : undefined,
+      quote: args.quote === "SOL" || args.quote === "USDC" ? args.quote : undefined,
+    });
+    ctx.focus = sized.symbol;
+    // Preview only: no taker, so Jupiter returns no transaction.
+    const q = await quote(sized, ctx.trade);
+    if (!q.ok) {
+      return { refused: true, reason: "risk_limits", violations: q.violations, settings: ctx.trade.settings };
+    }
+    const draft: OrderDraft = {
+      ...q.preview,
+      id: randomUUID(),
+      side: args.side as OrderDraft["side"],
+      symbol: sized.symbol,
+      thesis: str(args.thesis, 400),
+      invalidation: str(args.invalidation, 400),
+    };
+    ctx.orders.push(draft);
+    return {
+      previewShown: true,
+      mode: ctx.trade.paper ? "paper (simulated fill, no signing)" : "live (user signs in their wallet)",
+      side: draft.side,
+      pay: `${draft.inAmount} ${draft.input.symbol}`,
+      receive: `${draft.outAmount} ${draft.output.symbol}`,
+      usd: Number(draft.usd.toFixed(2)),
+      priceImpactPct: draft.priceImpactPct,
+      route: draft.route,
+      warnings: draft.warnings,
+      note: "Shown as a card. Nothing executes until the user presses Confirm.",
+    };
+  },
+};
+
+export const TOOLS: ChatTool[] = [getTokenInfoTool, getSolPriceTool, proposeOrderTool];
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */
 export async function runTool(

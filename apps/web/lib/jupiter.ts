@@ -160,6 +160,8 @@ export interface JupiterOrder {
   transaction: string | null;
   errorCode?: number;
   errorMessage?: string;
+  /** Set by Valine: whether the referral fee was sent with this order. */
+  referralFeeBps?: number | null;
 }
 
 /** Referral fee from env, or null when either half is missing or out of range. */
@@ -185,12 +187,26 @@ export async function getOrder(p: {
   const qs = new URLSearchParams({ inputMint: p.inputMint, outputMint: p.outputMint, amount: p.amount });
   if (p.taker) qs.set("taker", p.taker);
   const ref = referralParams();
-  if (ref) {
-    qs.set("referralAccount", ref.referralAccount);
-    qs.set("referralFee", String(ref.referralFee));
+  if (!ref) return { ...(await getJson<JupiterOrder>(`/swap/v2/order?${qs}`)), referralFeeBps: null };
+
+  const withRef = new URLSearchParams(qs);
+  withRef.set("referralAccount", ref.referralAccount);
+  withRef.set("referralFee", String(ref.referralFee));
+  try {
+    return { ...(await getJson<JupiterOrder>(`/swap/v2/order?${withRef}`)), referralFeeBps: ref.referralFee };
+  } catch (e) {
+    // Jupiter rejects every order (HTTP 400) while the referral account isn't initialized.
+    // Keep trading working without the fee rather than failing the user's order.
+    if (!(e instanceof Error) || !/referral/i.test(e.message)) throw e;
+    if (!referralWarned) {
+      referralWarned = true;
+      console.warn(`[jupiter] referral fee skipped: ${e.message}`);
+    }
+    return { ...(await getJson<JupiterOrder>(`/swap/v2/order?${qs}`)), referralFeeBps: null };
   }
-  return getJson<JupiterOrder>(`/swap/v2/order?${qs}`);
 }
+
+let referralWarned = false;
 
 export interface ExecuteResult {
   status: "Success" | "Failed";

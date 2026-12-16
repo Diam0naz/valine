@@ -1,0 +1,153 @@
+import "server-only";
+import { checkTrade, normalizeSettings } from "@valine/risk";
+import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, type JupiterOrder } from "./jupiter";
+import type { OrderPreview, TokenRef, TradeContext } from "./order-types";
+
+const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+const KNOWN: Record<string, TokenRef> = {
+  USDC: { mint: USDC_MINT, symbol: "USDC", decimals: 6 },
+  SOL: { mint: SOL_MINT, symbol: "SOL", decimals: 9 },
+};
+
+/** Trading state from the browser. Missing or bad fields fall back to the safe side: paper mode, rails on. */
+export function parseTradeContext(input: unknown): TradeContext {
+  const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const spent = Number(src.spentTodayUsd);
+  const wallet = src.walletUsd === null || src.walletUsd === undefined ? NaN : Number(src.walletUsd);
+  return {
+    settings: normalizeSettings(src.settings),
+    spentTodayUsd: Number.isFinite(spent) && spent > 0 ? spent : 0,
+    walletUsd: Number.isFinite(wallet) && wallet >= 0 ? wallet : null,
+    taker: typeof src.taker === "string" && ADDRESS_RE.test(src.taker) ? src.taker : null,
+    paper: src.paper !== false,
+  };
+}
+
+/* ------------------------------------------------------------ token refs */
+
+const refCache = new Map<string, { ref: TokenRef; at: number }>();
+const REF_TTL_MS = 10 * 60_000;
+
+/** Symbol and decimals for a mint (Jupiter Tokens API), cached for ten minutes. */
+export async function tokenRefForMint(mint: string): Promise<TokenRef> {
+  const known = Object.values(KNOWN).find((k) => k.mint === mint);
+  if (known) return known;
+  const hit = refCache.get(mint);
+  if (hit && Date.now() - hit.at < REF_TTL_MS) return hit.ref;
+  const found = await resolveToken(mint);
+  if (!found || found.token.mint !== mint) throw new Error(`Unknown token mint ${mint}`);
+  const ref = { mint, symbol: found.token.symbol, decimals: found.token.decimals };
+  refCache.set(mint, { ref, at: Date.now() });
+  return ref;
+}
+
+const toUi = (raw: string, decimals: number) => Number(raw) / 10 ** decimals;
+
+function toRaw(ui: number, decimals: number): string {
+  const raw = Math.floor(ui * 10 ** decimals);
+  if (!Number.isSafeInteger(raw) || raw <= 0) throw new Error("Amount is too small or too large to trade.");
+  return String(raw);
+}
+
+/* ---------------------------------------------------------------- quote */
+
+export type QuoteResult =
+  | { ok: true; preview: OrderPreview; order: JupiterOrder }
+  | { ok: false; violations: string[] };
+
+/**
+ * Prices the trade in USD, applies the risk rails, then asks Jupiter for an order.
+ * Refuses (ok: false) before calling Jupiter when a rail is broken. With a taker,
+ * Jupiter also returns an unsigned transaction for the user's wallet to sign.
+ */
+export async function quote(
+  p: { input: TokenRef; output: TokenRef; amountRaw: string },
+  trade: TradeContext,
+  taker?: string,
+): Promise<QuoteResult> {
+  if (p.input.mint === p.output.mint) throw new Error("Input and output are the same token.");
+  if (!/^\d+$/.test(p.amountRaw) || p.amountRaw === "0") throw new Error("Invalid amount.");
+  const prices = await getPrices([p.input.mint, p.output.mint]);
+  const inputPrice = prices[p.input.mint];
+  if (!inputPrice) throw new Error(`No live USD price for ${p.input.symbol}, so the risk check can't run.`);
+  const usd = toUi(p.amountRaw, p.input.decimals) * inputPrice;
+
+  const check = checkTrade({ tradeUsd: usd, spentTodayUsd: trade.spentTodayUsd, walletUsd: trade.walletUsd }, trade.settings);
+  if (!check.ok) return { ok: false, violations: check.violations.map((v) => v.message) };
+
+  const order = await getOrder({ inputMint: p.input.mint, outputMint: p.output.mint, amount: p.amountRaw, taker });
+  if (order.errorMessage || order.errorCode || (taker && !order.transaction)) {
+    throw new Error(`Jupiter could not build this order: ${order.errorMessage ?? `code ${order.errorCode ?? "unknown"}`}`);
+  }
+
+  const impact =
+    typeof order.priceImpact === "number"
+      ? order.priceImpact
+      : order.priceImpactPct !== undefined
+        ? Number(order.priceImpactPct) * 100
+        : NaN;
+  const feeMint = order.feeMint ?? order.platformFee?.feeMint;
+  const preview: OrderPreview = {
+    input: p.input,
+    output: p.output,
+    amountRaw: p.amountRaw,
+    inAmount: toUi(order.inAmount, p.input.decimals),
+    outAmount: toUi(order.outAmount, p.output.decimals),
+    usd,
+    priceImpactPct: Number.isFinite(impact) ? impact : null,
+    feeBps: typeof order.feeBps === "number" ? order.feeBps : null,
+    feeSymbol: feeMint === p.input.mint ? p.input.symbol : feeMint === p.output.mint ? p.output.symbol : feeMint ?? null,
+    referralFeeBps: order.referralFeeBps ?? null,
+    route: [...new Set((order.routePlan ?? []).map((r) => r.swapInfo?.label).filter((l): l is string => !!l))],
+    router: order.router ?? null,
+    warnings: check.warnings.map((w) => w.message),
+    quotedAt: new Date().toISOString(),
+  };
+  return { ok: true, preview, order };
+}
+
+/* ---------------------------------------------------- chat → typed order */
+
+export interface ProposeArgs {
+  side: "buy" | "sell";
+  token: string;
+  amountUsd?: number;
+  amountTokens?: number;
+  /** Token to pay with (buy) or receive (sell). */
+  quote?: "USDC" | "SOL";
+}
+
+/** Turns "buy $10 of SOL" into sized input/output tokens and a raw amount. */
+export async function sizeOrder(a: ProposeArgs): Promise<{ input: TokenRef; output: TokenRef; amountRaw: string; symbol: string }> {
+  if (a.side !== "buy" && a.side !== "sell") throw new Error('side must be "buy" or "sell".');
+  const found = await resolveToken(a.token);
+  if (!found) throw new Error(`No Solana token found for "${a.token}".`);
+  const token: TokenRef = { mint: found.token.mint, symbol: found.token.symbol, decimals: found.token.decimals };
+  // Default quote token: USDC, unless the token is USDC itself (then SOL).
+  let quoteRef = KNOWN[a.quote ?? "USDC"] ?? KNOWN.USDC!;
+  if (quoteRef.mint === token.mint) {
+    if (a.quote) throw new Error(`Can't trade ${token.symbol} against itself.`);
+    quoteRef = KNOWN.SOL!;
+  }
+  const [input, output] = a.side === "buy" ? [quoteRef, token] : [token, quoteRef];
+
+  const hasUsd = typeof a.amountUsd === "number" && a.amountUsd > 0;
+  const hasTokens = typeof a.amountTokens === "number" && a.amountTokens > 0;
+  if (hasUsd === hasTokens) throw new Error("Give exactly one of amountUsd or amountTokens, as a positive number.");
+
+  let inputUi: number;
+  if (hasTokens) {
+    if (a.side === "buy") throw new Error("For buys, give the size in USD (amountUsd).");
+    inputUi = a.amountTokens!;
+  } else if (input.mint === USDC_MINT) {
+    // "Buy $10 of SOL" means pay 10 USDC; the risk check still prices USDC live.
+    inputUi = a.amountUsd!;
+  } else {
+    const prices = await getPrices([input.mint]);
+    const price = prices[input.mint];
+    if (!price) throw new Error(`No live USD price for ${input.symbol}.`);
+    inputUi = a.amountUsd! / price;
+  }
+  return { input, output, amountRaw: toRaw(inputUi, input.decimals), symbol: token.symbol };
+}

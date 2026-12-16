@@ -1,13 +1,16 @@
 "use client";
 
 import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import type { OrderDraft } from "@/lib/order-types";
+import { OrderCard } from "./OrderCard";
+import { useTrading } from "./trading";
 
 type Image = { mimeType: "image/jpeg"; data: string; preview: string };
 
-/** `model` and `preview` are display-only: only role and content go back to the server. */
-type Turn = { role: "user" | "assistant"; content: string; model?: string; preview?: string };
+/** `model`, `preview` and `orders` are display-only: only role and content go back to the server. */
+type Turn = { role: "user" | "assistant"; content: string; model?: string; preview?: string; orders?: OrderDraft[] };
 
-const SUGGESTION = "What's the SOL price right now?";
+const SUGGESTIONS = ["What's the SOL price right now?", "Tell me about JUP", "Buy $10 of SOL"];
 const IMAGE_PROMPT = "Read this chart: trend, key levels, and what would prove the read wrong.";
 const MAX_SIDE = 1600;
 
@@ -34,6 +37,7 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const { tradeContext } = useTrading();
 
   async function attach(file: File | undefined | null) {
     if (!file) return;
@@ -62,11 +66,18 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
         body: JSON.stringify({
           messages: next.map(({ role, content }) => ({ role, content })),
           ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
+          trade: tradeContext(),
         }),
       });
-      const data = (await res.json()) as { reply?: string; model?: string; focus?: string; error?: string };
+      const data = (await res.json()) as {
+        reply?: string;
+        model?: string;
+        focus?: string;
+        orders?: OrderDraft[];
+        error?: string;
+      };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setTurns([...next, { role: "assistant", content: data.reply, model: data.model }]);
+      setTurns([...next, { role: "assistant", content: data.reply, model: data.model, orders: data.orders }]);
       if (data.focus) onFocusToken?.(data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
@@ -112,9 +123,13 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
       <div className="log">
         {turns.length === 0 && (
           <>
-            <button className="suggestion" onClick={() => void send(SUGGESTION)} disabled={busy}>
-              {SUGGESTION}
-            </button>
+            <div className="suggestions">
+              {SUGGESTIONS.map((q) => (
+                <button key={q} className="suggestion" onClick={() => void send(q)} disabled={busy}>
+                  {q}
+                </button>
+              ))}
+            </div>
             <p className="muted">Ask about any Solana token, or drop a chart screenshot here.</p>
           </>
         )}
@@ -123,6 +138,7 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
             {t.preview && <img className="shot" src={t.preview} alt="Attached chart" />}
             <p>{t.content}</p>
             {t.model && <small className="model">{t.model}</small>}
+            {t.orders?.map((o) => <OrderCard key={o.id} draft={o} />)}
           </div>
         ))}
         {busy && <p className="turn assistant muted">Thinking…</p>}
