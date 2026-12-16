@@ -1,4 +1,17 @@
 :root {
+  /* chart tokens, read by lib/chart/theme.ts (names from attention-fi) */
+  --tk-bg-panel: #161a1f;
+  --tk-border: rgba(255, 255, 255, 0.065);
+  --tk-text-mid: #98a3b3;
+  --tk-text-low: #5b6572;
+  --tk-up: #2ebd85;
+  --tk-down: #e5484d;
+  --tk-up-muted: rgba(46, 189, 133, 0.14);
+  --tk-down-muted: rgba(229, 72, 77, 0.14);
+  --tk-accent: #4c8dff;
+  --tk-chart-grid: rgba(255, 255, 255, 0.04);
+  --tk-chart-crosshair: rgba(152, 163, 179, 0.55);
+
   --bg: #0d0f12;
   --panel: #161a1f;
   --line: #262c33;
@@ -18,7 +31,7 @@ body {
 }
 
 main {
-  max-width: 720px;
+  max-width: 1320px;
   margin: 0 auto;
   padding: 24px 16px;
   display: flex;
@@ -92,3 +105,26 @@ button[type="submit"] {
 }
 
 button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------- terminal: chart beside chat ---------- */
+.terminal { flex: 1; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(340px, 1fr); gap: 16px; min-height: 0; }
+@media (max-width: 900px) { .terminal { grid-template-columns: 1fr; } }
+
+.chart-panel { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; position: relative; min-height: 420px; }
+.chart-toolbar { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.chart-toolbar form { display: flex; align-items: center; gap: 4px; padding: 0; border: 0; }
+.chart-toolbar input { flex: none; width: 76px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: 13px ui-monospace, monospace; text-transform: uppercase; }
+.chart-toolbar .muted { margin: 0; }
+.tf { display: flex; gap: 2px; }
+.tf button { background: none; border: 0; color: var(--muted); font: 12px ui-monospace, monospace; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
+.tf button.on { color: var(--text); background: var(--line); }
+.dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--tk-down); }
+.dot.live { background: var(--tk-up); }
+.dot.connecting { background: #e5b84d; }
+.chart-pane { position: relative; flex: 1; min-height: 360px; }
+.chart-canvas { position: absolute; inset: 0; }
+.chart-legend { position: absolute; left: 8px; top: 6px; z-index: 2; display: flex; gap: 8px; font: 11px ui-monospace, monospace; color: var(--tk-text-mid); pointer-events: none; }
+.chart-symbol { color: var(--text); font-weight: 600; }
+.chart-legend-label { color: var(--tk-text-low); }
+.chart-countdown { position: absolute; right: 0; z-index: 2; display: none; padding: 1px 4px; border-radius: 3px 0 0 3px; font: 10px ui-monospace, monospace; color: #fff; pointer-events: none; }
+.chart-error { position: absolute; inset: auto 12px 12px; margin: 0; padding: 8px 10px; border-radius: 8px; background: #2a1d1f; color: #f0b4b6; font-size: 13px; }

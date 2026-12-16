@@ -1,4 +1,4 @@
-import { Chat } from "@/components/Chat";
+import { Terminal } from "@/components/Terminal";
 import { WalletPanel } from "@/components/WalletPanel";
 
 export default function Home() {
@@ -8,7 +8,7 @@ export default function Home() {
         <h1>Valine</h1>
         <WalletPanel />
       </header>
-      <Chat />
+      <Terminal />
     </main>
   );
 }

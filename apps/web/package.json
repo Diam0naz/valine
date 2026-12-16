@@ -16,6 +16,8 @@
     "@solana/wallet-adapter-react-ui": "^0.9.39",
     "@solana/web3.js": "^1.99.0",
     "@valine/price": "workspace:*",
+    "@valine/risk": "workspace:*",
+    "lightweight-charts": "4.2.3",
     "next": "^16.5.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
