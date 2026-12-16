@@ -23,6 +23,7 @@ import { useEffect, useRef } from "react";
 import type { CandleFeed } from "@/lib/chart/feed";
 import { fmtCompact, fmtCountdown, fmtPercent, fmtPrice } from "@/lib/chart/format";
 import { readChartTheme, type ChartTheme } from "@/lib/chart/theme";
+import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
 
 const BACKFILL_TRIGGER_BARS = 60;
@@ -46,12 +47,29 @@ function toVolumeData(candles: Candle[], theme: ChartTheme): HistogramData[] {
 /** A horizontal price line: a watch level, an entry, or an invalidation level. */
 export interface ChartLine {
   price: number;
-  tone: "up" | "down" | "accent";
+  tone: "up" | "down" | "accent" | "warn";
   title: string;
   dotted?: boolean;
 }
 
-export function ChartPane({ feed, symbol, lines = [] }: { feed: CandleFeed; symbol: string; lines?: ChartLine[] }) {
+/** Study colours, in order of the studies on the chart. */
+const STUDY_COLORS = ["#f5a623", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
+const WARN = "#e5b84d";
+/** Levels further than this from the last price don't stretch the price scale. */
+const AUTOSCALE_REACH = 0.3;
+const OSC_BAND = 0.16;
+
+export function ChartPane({
+  feed,
+  symbol,
+  lines = [],
+  studies = [],
+}: {
+  feed: CandleFeed;
+  symbol: string;
+  lines?: ChartLine[];
+  studies?: Study[];
+}) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const countdownRef = useRef<HTMLDivElement | null>(null);
@@ -223,10 +241,25 @@ export function ChartPane({ feed, symbol, lines = [] }: { feed: CandleFeed; symb
     const series = seriesRef.current;
     if (!series) return;
     const t = readChartTheme();
-    const made: IPriceLine[] = (JSON.parse(linesKey) as ChartLine[]).map((l) =>
+    const parsed = JSON.parse(linesKey) as ChartLine[];
+    // Stretch the price scale to include levels near the price, so drawn levels stay on screen.
+    series.applyOptions({
+      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+        const res = original();
+        const last = feed.candles[feed.candles.length - 1]?.close;
+        if (!res || !last) return res;
+        for (const l of parsed) {
+          if (Math.abs(l.price - last) / last > AUTOSCALE_REACH) continue;
+          res.priceRange.minValue = Math.min(res.priceRange.minValue, l.price);
+          res.priceRange.maxValue = Math.max(res.priceRange.maxValue, l.price);
+        }
+        return res;
+      },
+    });
+    const made: IPriceLine[] = parsed.map((l) =>
       series.createPriceLine({
         price: l.price,
-        color: l.tone === "up" ? t.up : l.tone === "down" ? t.down : t.accent,
+        color: l.tone === "up" ? t.up : l.tone === "down" ? t.down : l.tone === "warn" ? WARN : t.accent,
         lineWidth: 1,
         lineStyle: l.dotted ? LineStyle.SparseDotted : LineStyle.Dashed,
         axisLabelVisible: true,
@@ -236,7 +269,94 @@ export function ChartPane({ feed, symbol, lines = [] }: { feed: CandleFeed; symb
     return () => {
       for (const l of made) series.removePriceLine(l);
     };
-  }, [linesKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linesKey, feed]);
+
+  /* ----- studies: the terminal's indicators, drawn by the chat ---------- */
+
+  const studiesKey = JSON.stringify(studies);
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const t = readChartTheme();
+    const list = JSON.parse(studiesKey) as Study[];
+    const oscs = list.filter((st) => isOscillator(st.type));
+
+    // Stack oscillators in bands under the candles: candles, then volume, then one band each.
+    const oscTotal = oscs.length * OSC_BAND;
+    chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.2 + oscTotal } });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8 - oscTotal, bottom: oscTotal } });
+
+    type Made = { study: Study; series: ISeriesApi<"Line" | "Histogram">[]; refs: IPriceLine[] };
+    const made: Made[] = list.map((study, i) => {
+      const color = STUDY_COLORS[i % STUDY_COLORS.length]!;
+      const osc = isOscillator(study.type);
+      const band = oscs.indexOf(study);
+      const scaleId = osc ? `osc-${band}` : "right";
+      const { lines: shape, refs } = computeStudy(study, []);
+      const series = shape.map((ln) => {
+        if (ln.style === "histogram") {
+          return chart.addHistogramSeries({ priceScaleId: scaleId, priceLineVisible: false, lastValueVisible: false });
+        }
+        return chart.addLineSeries({
+          priceScaleId: scaleId,
+          color: study.type === "macd" && ln.key === "signal" ? t.down : study.type === "macd" ? t.accent : color,
+          lineWidth: 1,
+          lineStyle: study.type === "bollinger" && ln.key === "basis" ? LineStyle.Dashed : LineStyle.Solid,
+          priceLineVisible: false,
+          lastValueVisible: !osc || ln.key !== "signal",
+          crosshairMarkerVisible: false,
+        });
+      });
+      if (osc) {
+        const top = 1 - oscTotal + band * OSC_BAND + 0.02;
+        chart.priceScale(scaleId).applyOptions({ scaleMargins: { top, bottom: Math.max(0, 1 - top - OSC_BAND + 0.03) } });
+      }
+      const refLines = refs.map((price) =>
+        series[series.length - 1]!.createPriceLine({
+          price,
+          color: t.textLow,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: "",
+        }),
+      );
+      return { study, series, refs: refLines };
+    });
+
+    function draw() {
+      const theme = readChartTheme();
+      for (const m of made) {
+        const { lines: computed } = computeStudy(m.study, feed.candles);
+        computed.forEach((ln, i) => {
+          const s = m.series[i];
+          if (!s) return;
+          if (ln.style === "histogram") {
+            s.setData(
+              ln.points.map((pt) => ({ time: ts(pt.time), value: pt.value, color: pt.value >= 0 ? theme.upMuted : theme.downMuted })),
+            );
+          } else {
+            s.setData(ln.points.map((pt) => ({ time: ts(pt.time), value: pt.value })));
+          }
+        });
+      }
+    }
+    draw();
+    // Recompute on new history at once, and on live ticks at most once a second.
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const unsub = feed.subscribe((event) => {
+      if (event === "history") return draw();
+      if (!pending) pending = setTimeout(() => ((pending = null), draw()), 1000);
+    });
+    return () => {
+      unsub();
+      if (pending) clearTimeout(pending);
+      for (const m of made) for (const s of m.series) chart.removeSeries(s);
+      chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.2 } });
+      chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    };
+  }, [studiesKey, feed]);
 
   return (
     <div className="chart-pane">

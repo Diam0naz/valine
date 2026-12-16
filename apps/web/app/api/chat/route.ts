@@ -1,3 +1,4 @@
+import { parseChartView } from "@/lib/chart/actions";
 import { ChatError, chat } from "@/lib/chat";
 import { parseJournalDigest, parseTradeContext } from "@/lib/orders";
 import type { ChatImage, ChatTurn } from "@/lib/tools";
@@ -51,8 +52,9 @@ export async function POST(req: Request) {
   try {
     const trade = parseTradeContext((body as { trade?: unknown }).trade);
     const journal = parseJournalDigest((body as { journal?: unknown }).journal);
-    const { reply, provider, model, focus, orders, watches } = await chat(turns, trade, image, journal);
-    return Response.json({ reply, provider, model, focus, orders, watches });
+    const chart = parseChartView((body as { chart?: unknown }).chart);
+    const { reply, provider, model, focus, orders, watches, chartActions } = await chat(turns, trade, image, journal, chart);
+    return Response.json({ reply, provider, model, focus, orders, watches, chartActions });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });

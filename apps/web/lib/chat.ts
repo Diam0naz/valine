@@ -3,6 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { runClaude } from "./claude";
 import { runGemini } from "./gemini";
 import type { JournalDigest, OrderDraft, TradeContext, Watch } from "./order-types";
+import type { ChartAction, ChartView } from "./chart/actions";
 import type { ChatImage, ChatTurn, ToolContext } from "./tools";
 
 export type Provider = "gemini" | "claude";
@@ -16,6 +17,8 @@ export type ChatResult = {
   orders: OrderDraft[];
   /** Watches set this turn, for the browser to store and run. */
   watches: Watch[];
+  /** Changes to the chart beside the chat, applied in order. */
+  chartActions: ChartAction[];
 };
 
 /** A failure the route can show the user as is. */
@@ -29,21 +32,33 @@ export class ChatError extends Error {
 }
 
 /** Gemini (free tier) first when GEMINI_API_KEY is set; Claude (paid) as the fallback. */
-export async function chat(turns: ChatTurn[], trade: TradeContext, image?: ChatImage, journal: JournalDigest[] = []): Promise<ChatResult> {
+export async function chat(
+  input: ChatTurn[],
+  trade: TradeContext,
+  image?: ChatImage,
+  journal: JournalDigest[] = [],
+  chart: ChartView | null = null,
+): Promise<ChatResult> {
+  // Tell the model which chart is on screen, on the newest message only.
+  const turns = chart
+    ? input.map((t, i) =>
+        i === input.length - 1 ? { ...t, content: `[Chart on screen: ${chart.symbol}/USDT, ${chart.timeframe}]\n${t.content}` } : t,
+      )
+    : input;
   const geminiSetUp = !!process.env.GEMINI_API_KEY;
   if (geminiSetUp) {
     // A fresh context per attempt: nothing from a failed Gemini run leaks into Claude's answer.
-    const ctx: ToolContext = { trade, orders: [], watches: [], journal };
+    const ctx: ToolContext = { trade, orders: [], watches: [], journal, chart, chartActions: [] };
     try {
-      return { ...(await runGemini(turns, image, ctx)), provider: "gemini", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches };
+      return { ...(await runGemini(turns, image, ctx)), provider: "gemini", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, chartActions: ctx.chartActions };
     } catch (err) {
       console.error("[chat] Gemini failed, falling back to Claude:", err);
     }
   }
 
-  const ctx: ToolContext = { trade, orders: [], watches: [], journal };
+  const ctx: ToolContext = { trade, orders: [], watches: [], journal, chart, chartActions: [] };
   try {
-    return { ...(await runClaude(turns, image, ctx)), provider: "claude", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches };
+    return { ...(await runClaude(turns, image, ctx)), provider: "claude", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, chartActions: ctx.chartActions };
   } catch (err) {
     console.error("[chat] Claude failed:", err);
     const prefix = geminiSetUp ? "Gemini failed and " : "";

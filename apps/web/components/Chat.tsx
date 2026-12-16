@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import type { ChartAction, ChartView } from "@/lib/chart/actions";
 import type { OrderDraft, Watch } from "@/lib/order-types";
 import { OrderCard } from "./OrderCard";
 import { useTrading } from "./trading";
@@ -22,6 +23,7 @@ const SUGGESTIONS = [
   "What's the SOL price right now?",
   "Tell me about JUP",
   "Buy $10 of SOL",
+  "Do technical analysis on this chart",
   "Tell me if SOL drops 5% and have a $20 buy ready",
   "Review my trades",
 ];
@@ -42,7 +44,16 @@ async function toImage(file: File): Promise<Image> {
   return { mimeType: "image/jpeg", data: preview.slice(preview.indexOf(",") + 1), preview };
 }
 
-export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void }) {
+export function Chat({
+  onFocusToken,
+  chart,
+  onChartActions,
+}: {
+  onFocusToken?: (symbol: string) => void;
+  /** The chart on screen, so "this chart" means something to the model. */
+  chart?: ChartView;
+  onChartActions?: (actions: ChartAction[]) => void;
+}) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [image, setImage] = useState<Image | null>(null);
@@ -83,6 +94,7 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
           ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
           trade: tradeContext(),
           journal: journalDigest(),
+          ...(chart && { chart }),
         }),
       });
       const data = (await res.json()) as {
@@ -91,6 +103,7 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
         focus?: string;
         orders?: OrderDraft[];
         watches?: Watch[];
+        chartActions?: ChartAction[];
         error?: string;
       };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
@@ -99,7 +112,8 @@ export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void
         { role: "assistant", content: data.reply, model: data.model, orders: data.orders, watches: data.watches },
       ]);
       if (data.watches?.length) addWatches(data.watches);
-      if (data.focus) onFocusToken?.(data.focus);
+      if (data.chartActions?.length) onChartActions?.(data.chartActions);
+      else if (data.focus) onFocusToken?.(data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);

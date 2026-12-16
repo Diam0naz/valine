@@ -5,6 +5,20 @@ import { getPrices, resolveToken } from "./jupiter";
 import { checkWatchLevel, reviewTrade } from "@valine/risk";
 import type { JournalDigest, OrderDraft, TradeContext, Watch, WatchOrder } from "./order-types";
 import { quote, sizeOrder, type ProposeArgs } from "./orders";
+import { NoMarketError, binancePair, fetchCandles } from "./candles";
+import { analyzeCandles, STUDY_TYPES, studyLabel } from "./chart/analysis";
+import {
+  LEVEL_KINDS,
+  MAX_LEVELS,
+  MAX_STUDIES,
+  parseLevels,
+  parseStudies,
+  parseSymbol,
+  parseTimeframe,
+  type ChartAction,
+  type ChartView,
+} from "./chart/actions";
+import { TIMEFRAMES } from "./chart/types";
 
 /** One message of the conversation, as the browser sends it. */
 export type ChatTurn = { role: "user" | "assistant"; content: string };
@@ -51,8 +65,20 @@ Reviewing trades:
 - "How are my trades doing?" / "review my trades" -> review_trades. Report each trade's P&L since entry
   and whether its thesis held or was invalidated, then a one-line summary. Be honest about losers.
 
-Every view or trade idea you give must end with a line starting "What would prove this wrong:" that
-names a concrete level, event or condition that would invalidate it. Keep answers short. Ideas are not
+The live chart:
+- The app shows a live candle chart beside this chat; each message tells you its pair and timeframe
+  (the chart's symbol is a Binance pair against USDT). "This chart", "the chart" or "here" means it.
+- For technical analysis, call analyze_chart (defaults to the chart on screen). It returns trend, EMAs,
+  RSI, MACD, ATR, Bollinger position, volume and support/resistance levels computed from the candles.
+  Base your read on those numbers, not on guesses.
+- Then call update_chart to show your work: draw the key levels (support, resistance, targets,
+  invalidation) with short labels, and add the indicators you used (e.g. EMA 20/50, RSI). Use clear:
+  true when starting a fresh analysis. update_chart can also switch the pair or timeframe when asked.
+- Tie the read to action when it fits: offer a watch at a level (create_watch) or an order card.
+
+Every market view or trade idea you give must end with a line starting "What would prove this wrong:"
+that names a concrete level, event or condition that would invalidate it. Skip that line for answers
+that aren't market views (how the app works, settings, greetings). Keep answers short. Ideas are not
 financial advice: present them as scenarios for the user to decide on.`;
 
 /** Per-request state the tools can read and write. */
@@ -67,6 +93,10 @@ export interface ToolContext {
   watches: Watch[];
   /** The user's recent filled trades, from the browser's journal. */
   journal: JournalDigest[];
+  /** The chart on screen, if the browser sent it. */
+  chart: ChartView | null;
+  /** Changes for the browser to apply to the chart, in order. */
+  chartActions: ChartAction[];
 }
 
 /**
@@ -322,7 +352,125 @@ export const reviewTradesTool: ChatTool = {
   },
 };
 
-export const TOOLS: ChatTool[] = [getTokenInfoTool, getSolPriceTool, proposeOrderTool, createWatchTool, reviewTradesTool];
+export const analyzeChartTool: ChatTool = {
+  name: "analyze_chart",
+  description:
+    "Technical analysis from live Binance candles (pair = SYMBOL/USDT): trend (EMA 20/50/200), RSI 14, MACD " +
+    "histogram, ATR 14, Bollinger %B, volume vs average, range, and up to 3 support and 3 resistance levels " +
+    "(clustered swing lows/highs, with touch counts). Defaults to the chart the user is looking at; another " +
+    "symbol or timeframe also switches the chart to it.",
+  parameters: {
+    type: "object",
+    properties: {
+      symbol: { type: "string", description: "Base token symbol, e.g. SOL, JUP. Omit for the chart on screen." },
+      timeframe: { type: "string", enum: [...TIMEFRAMES], description: "Candle size. Omit for the chart on screen." },
+    },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const symbol = parseSymbol(args.symbol) ?? ctx.chart?.symbol ?? "SOL";
+    const timeframe = parseTimeframe(args.timeframe) ?? ctx.chart?.timeframe ?? "1h";
+    const pair = binancePair(symbol);
+    let candles;
+    try {
+      candles = await fetchCandles(pair, timeframe, 300);
+    } catch (e) {
+      if (e instanceof NoMarketError) {
+        return { error: `${symbol} has no Binance USDT market, so there are no candles to analyse. get_token_info can still quote it.` };
+      }
+      throw e;
+    }
+    if (symbol !== ctx.chart?.symbol || timeframe !== ctx.chart?.timeframe) {
+      ctx.chartActions.push({ symbol, timeframe });
+      ctx.chart = { symbol, timeframe };
+    }
+    ctx.focus = symbol;
+    const a = analyzeCandles(candles);
+    return {
+      pair,
+      timeframe,
+      ...a,
+      from: new Date(a.from * 1000).toISOString(),
+      to: new Date(a.to * 1000).toISOString(),
+      note: "Computed from closed and live candles. Levels are clustered swing highs/lows; more touches = stronger.",
+    };
+  },
+};
+
+export const updateChartTool: ChatTool = {
+  name: "update_chart",
+  description:
+    "Change the live chart beside the chat: switch pair or timeframe, draw labelled horizontal levels, and add " +
+    `indicators (${STUDY_TYPES.join(", ")}). Use clear: true to remove your earlier drawings and indicators first.`,
+  parameters: {
+    type: "object",
+    properties: {
+      symbol: { type: "string", description: "Base token symbol to show, e.g. JUP." },
+      timeframe: { type: "string", enum: [...TIMEFRAMES] },
+      clear: { type: "boolean", description: "Remove your earlier levels and indicators first." },
+      levels: {
+        type: "array",
+        description: `Up to ${MAX_LEVELS} horizontal levels.`,
+        items: {
+          type: "object",
+          properties: {
+            price: { type: "number" },
+            kind: { type: "string", enum: [...LEVEL_KINDS] },
+            label: { type: "string", description: "Short label, e.g. 'S1 3 touches' or 'Target'." },
+          },
+          required: ["price", "kind"],
+        },
+      },
+      indicators: {
+        type: "array",
+        description: `Up to ${MAX_STUDIES} indicators.`,
+        items: {
+          type: "object",
+          properties: {
+            type: { type: "string", enum: [...STUDY_TYPES] },
+            period: { type: "number", description: "Optional period (EMA/SMA/Bollinger/RSI)." },
+          },
+          required: ["type"],
+        },
+      },
+    },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const action: ChartAction = {};
+    const symbol = parseSymbol(args.symbol);
+    const timeframe = parseTimeframe(args.timeframe);
+    if (symbol) action.symbol = symbol;
+    if (timeframe) action.timeframe = timeframe;
+    if (args.clear === true) action.clear = true;
+    const levels = parseLevels(args.levels);
+    const studies = parseStudies(args.indicators);
+    if (levels.length) action.levels = levels;
+    if (studies.length) action.studies = studies;
+    if (Object.keys(action).length === 0) return { error: "Nothing to change." };
+    ctx.chartActions.push(action);
+    if (symbol || timeframe) {
+      ctx.chart = { symbol: symbol ?? ctx.chart?.symbol ?? "SOL", timeframe: timeframe ?? ctx.chart?.timeframe ?? "1h" };
+      if (symbol) ctx.focus = symbol;
+    }
+    return {
+      applied: true,
+      chart: ctx.chart,
+      drew: levels.map((l) => `${l.kind} ${l.price} (${l.label})`),
+      indicators: studies.map(studyLabel),
+    };
+  },
+};
+
+export const TOOLS: ChatTool[] = [
+  getTokenInfoTool,
+  getSolPriceTool,
+  proposeOrderTool,
+  createWatchTool,
+  reviewTradesTool,
+  analyzeChartTool,
+  updateChartTool,
+];
 
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */

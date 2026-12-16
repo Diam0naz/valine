@@ -216,3 +216,8 @@ button.link:hover { color: var(--text); }
 .verdict { padding: 0 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); color: var(--muted); }
 .verdict.held { background: var(--tk-up-muted); color: var(--tk-up); }
 .verdict.invalidated { background: var(--tk-down-muted); color: var(--tk-down); }
+
+/* ---- chart analysis drawn by the chat ---- */
+.analysis-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.study-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); font-family: ui-monospace, monospace; font-size: 11px; }
+.study-chip button { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }

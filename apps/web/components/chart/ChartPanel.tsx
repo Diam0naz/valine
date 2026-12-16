@@ -6,6 +6,8 @@ import { useCandleFeed } from "@/lib/chart/feed";
 import { TIMEFRAMES, type ConnectionStatus, type Timeframe } from "@/lib/chart/types";
 import { useTrading } from "../trading";
 import { useWatchers } from "../watchers";
+import { studyLabel, type Study } from "@/lib/chart/analysis";
+import type { AgentLevel } from "@/lib/chart/actions";
 import { ChartPane, type ChartLine } from "./ChartPane";
 
 const JOURNAL_LINES = 3;
@@ -18,8 +20,36 @@ export function binancePair(base: string): string {
   return `${base.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")}USDT`;
 }
 
-export function ChartPanel({ base, onBaseChange }: { base: string; onBaseChange: (base: string) => void }) {
-  const [tf, setTf] = useState<Timeframe>("1h");
+const LEVEL_TONE: Record<AgentLevel["kind"], ChartLine["tone"]> = {
+  support: "up",
+  resistance: "down",
+  target: "accent",
+  invalidation: "warn",
+  entry: "accent",
+};
+
+export interface ChartPanelProps {
+  base: string;
+  onBaseChange: (base: string) => void;
+  tf: Timeframe;
+  onTfChange: (tf: Timeframe) => void;
+  /** Levels and indicators the chat drew. */
+  agentLevels: AgentLevel[];
+  studies: Study[];
+  onRemoveStudy: (index: number) => void;
+  onClearAnalysis: () => void;
+}
+
+export function ChartPanel({
+  base,
+  onBaseChange,
+  tf,
+  onTfChange: setTf,
+  agentLevels,
+  studies,
+  onRemoveStudy,
+  onClearAnalysis,
+}: ChartPanelProps) {
   const [draft, setDraft] = useState(base);
   const [status, setStatus] = useState<ConnectionStatus>("down");
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +61,12 @@ export function ChartPanel({ base, onBaseChange }: { base: string; onBaseChange:
   // Pending watch levels, plus entry and "wrong if" levels of the latest trades in this token.
   const lines = useMemo(() => {
     const sym = base.trim().toUpperCase();
-    const out: ChartLine[] = [];
+    const out: ChartLine[] = agentLevels.map((l) => ({
+      price: l.price,
+      tone: LEVEL_TONE[l.kind],
+      title: l.label.toUpperCase(),
+      dotted: l.kind === "target",
+    }));
     for (const w of watches) {
       if (w.triggeredAt !== null || w.symbol.toUpperCase() !== sym) continue;
       out.push({
@@ -48,7 +83,7 @@ export function ChartPanel({ base, onBaseChange }: { base: string; onBaseChange:
       }
     }
     return out;
-  }, [watches, journal, base]);
+  }, [watches, journal, base, agentLevels]);
 
   useEffect(() => setDraft(base), [base]);
   useEffect(() => provider.subscribeStatus(setStatus), []);
@@ -83,7 +118,24 @@ export function ChartPanel({ base, onBaseChange }: { base: string; onBaseChange:
         </div>
         <span className={`dot ${status}`} title={`Binance stream: ${status}`} />
       </div>
-      <ChartPane feed={feed} symbol={symbol} lines={lines} />
+      {(studies.length > 0 || agentLevels.length > 0) && (
+        <div className="analysis-bar">
+          <span className="muted">Drawn by chat:</span>
+          {studies.map((s, i) => (
+            <span key={`${s.type}-${s.period ?? ""}-${i}`} className="study-chip">
+              {studyLabel(s)}
+              <button type="button" onClick={() => onRemoveStudy(i)} aria-label={`Remove ${studyLabel(s)}`}>
+                ×
+              </button>
+            </span>
+          ))}
+          {agentLevels.length > 0 && <span className="study-chip">{agentLevels.length} levels</span>}
+          <button type="button" className="link" onClick={onClearAnalysis}>
+            Clear
+          </button>
+        </div>
+      )}
+      <ChartPane feed={feed} symbol={symbol} lines={lines} studies={studies} />
       {error && (
         <p className="chart-error">
           {/klines 400\b/.test(error)
