@@ -21,9 +21,10 @@ const GEMINI_CHAIN = [
     .filter(Boolean),
 ].filter((m, i, all) => all.indexOf(m) === i);
 
-/** Models that just reported overload are skipped for a minute. */
+/** Models that just failed (overload, quota or a hang) are skipped for five minutes. liqline uses one
+ * minute; here a free-tier quota 429 or a hang repeated on nearly every message, costing ~30 s each. */
 const coolingUntil = new Map<string, number>();
-const COOL_MS = 60_000;
+const COOL_MS = 5 * 60_000;
 const RETRIES = 2;
 const transient = (e: unknown) => e instanceof ApiError && [429, 500, 503, 504].includes(e.status);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
