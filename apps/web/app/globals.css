@@ -54,6 +54,8 @@ h1 { margin: 6px 0 0; font-size: 22px; letter-spacing: -0.01em; }
 .turn { margin: 0; padding: 10px 12px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; }
 .turn.user { align-self: flex-end; background: #1f3a30; }
 .turn.assistant { align-self: flex-start; background: #1d2228; }
+.turn p { margin: 0; }
+.turn .model { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 
 .suggestion {
   align-self: flex-start;

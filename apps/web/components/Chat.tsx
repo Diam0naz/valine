@@ -2,7 +2,8 @@
 
 import { useRef, useState, type FormEvent } from "react";
 
-type Turn = { role: "user" | "assistant"; content: string };
+/** `model` is display-only: it is never sent back to the server. */
+type Turn = { role: "user" | "assistant"; content: string; model?: string };
 
 const SUGGESTION = "What's the SOL price right now?";
 
@@ -25,11 +26,11 @@ export function Chat() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: next }),
+        body: JSON.stringify({ messages: next.map(({ role, content }) => ({ role, content })) }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string };
+      const data = (await res.json()) as { reply?: string; model?: string; error?: string };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setTurns([...next, { role: "assistant", content: data.reply }]);
+      setTurns([...next, { role: "assistant", content: data.reply, model: data.model }]);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);
@@ -55,9 +56,10 @@ export function Chat() {
           </button>
         )}
         {turns.map((t, i) => (
-          <p key={i} className={`turn ${t.role}`}>
-            {t.content}
-          </p>
+          <div key={i} className={`turn ${t.role}`}>
+            <p>{t.content}</p>
+            {t.model && <small className="model">{t.model}</small>}
+          </div>
         ))}
         {busy && <p className="turn assistant muted">Thinking…</p>}
         <div ref={endRef} />
