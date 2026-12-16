@@ -10,7 +10,7 @@ export function Terminal() {
   return (
     <div className="terminal">
       <ChartPanel base={base} onBaseChange={setBase} />
-      <Chat />
+      <Chat onFocusToken={setBase} />
     </div>
   );
 }

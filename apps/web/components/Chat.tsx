@@ -1,40 +1,78 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 
-/** `model` is display-only: it is never sent back to the server. */
-type Turn = { role: "user" | "assistant"; content: string; model?: string };
+type Image = { mimeType: "image/jpeg"; data: string; preview: string };
+
+/** `model` and `preview` are display-only: only role and content go back to the server. */
+type Turn = { role: "user" | "assistant"; content: string; model?: string; preview?: string };
 
 const SUGGESTION = "What's the SOL price right now?";
+const IMAGE_PROMPT = "Read this chart: trend, key levels, and what would prove the read wrong.";
+const MAX_SIDE = 1600;
 
-export function Chat() {
+/** Downscale to at most 1600px and re-encode as JPEG so uploads stay small. */
+async function toImage(file: File): Promise<Image> {
+  if (!file.type.startsWith("image/")) throw new Error("That file is not an image.");
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const preview = canvas.toDataURL("image/jpeg", 0.85);
+  return { mimeType: "image/jpeg", data: preview.slice(preview.indexOf(",") + 1), preview };
+}
+
+export function Chat({ onFocusToken }: { onFocusToken?: (symbol: string) => void }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
+  const [image, setImage] = useState<Image | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function attach(file: File | undefined | null) {
+    if (!file) return;
+    try {
+      setImage(await toImage(file));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't read that image.");
+    }
+  }
 
   async function send(text: string) {
-    const content = text.trim();
+    const content = text.trim() || (image ? IMAGE_PROMPT : "");
     if (!content || busy) return;
-    const next: Turn[] = [...turns, { role: "user", content }];
+    const sentImage = image;
+    const next: Turn[] = [...turns, { role: "user", content, preview: sentImage?.preview }];
     setTurns(next);
     setInput("");
+    setImage(null);
     setBusy(true);
     setError(null);
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: next.map(({ role, content }) => ({ role, content })) }),
+        body: JSON.stringify({
+          messages: next.map(({ role, content }) => ({ role, content })),
+          ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
+        }),
       });
-      const data = (await res.json()) as { reply?: string; model?: string; error?: string };
+      const data = (await res.json()) as { reply?: string; model?: string; focus?: string; error?: string };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
       setTurns([...next, { role: "assistant", content: data.reply, model: data.model }]);
+      if (data.focus) onFocusToken?.(data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);
-      setInput(content);
+      setInput(text);
+      setImage(sentImage);
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setBusy(false);
@@ -47,16 +85,42 @@ export function Chat() {
     void send(input);
   }
 
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    void attach(e.dataTransfer.files[0]);
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+    if (file) {
+      e.preventDefault();
+      void attach(file);
+    }
+  }
+
   return (
-    <section className="chat">
+    <section
+      className={`chat${dragging ? " dragging" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={onDrop}
+    >
       <div className="log">
         {turns.length === 0 && (
-          <button className="suggestion" onClick={() => void send(SUGGESTION)} disabled={busy}>
-            {SUGGESTION}
-          </button>
+          <>
+            <button className="suggestion" onClick={() => void send(SUGGESTION)} disabled={busy}>
+              {SUGGESTION}
+            </button>
+            <p className="muted">Ask about any Solana token, or drop a chart screenshot here.</p>
+          </>
         )}
         {turns.map((t, i) => (
           <div key={i} className={`turn ${t.role}`}>
+            {t.preview && <img className="shot" src={t.preview} alt="Attached chart" />}
             <p>{t.content}</p>
             {t.model && <small className="model">{t.model}</small>}
           </div>
@@ -65,15 +129,37 @@ export function Chat() {
         <div ref={endRef} />
       </div>
       {error && <p className="error">{error}</p>}
+      {image && (
+        <div className="attachment">
+          <img src={image.preview} alt="Chart to send" />
+          <button type="button" onClick={() => setImage(null)} aria-label="Remove image">
+            ×
+          </button>
+        </div>
+      )}
       <form onSubmit={onSubmit}>
+        <button type="button" className="attach" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach a chart screenshot">
+          +
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          hidden
+          onChange={(e) => {
+            void attach(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask Valine…"
+          onPaste={onPaste}
+          placeholder={image ? "Add a question, or just send the chart…" : "Ask Valine…"}
           maxLength={4000}
           disabled={busy}
         />
-        <button type="submit" disabled={busy || !input.trim()}>
+        <button type="submit" disabled={busy || (!input.trim() && !image)}>
           Send
         </button>
       </form>

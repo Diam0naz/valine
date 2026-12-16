@@ -8,7 +8,7 @@ import {
   type GenerateContentResponse,
   type Part,
 } from "@google/genai";
-import { SYSTEM_PROMPT, getSolPriceTool, type ChatTurn } from "./tools";
+import { SYSTEM_PROMPT, TOOLS, runTool, type ChatImage, type ChatTurn, type ToolContext } from "./tools";
 
 // Same approach as liqline's frontend/lib/agent/llm.ts.
 
@@ -28,6 +28,14 @@ const RETRIES = 2;
 const transient = (e: unknown) => e instanceof ApiError && [429, 500, 503, 504].includes(e.status);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Beyond liqline: a model that hangs (seen here for over 3 minutes) is cut off and
+// skipped like an overloaded one, and the whole Gemini turn has a time budget, so the
+// Claude fallback still has time to answer inside the route's maxDuration.
+const CALL_TIMEOUT_MS = 20_000;
+const TURN_BUDGET_MS = 50_000;
+const stalled = (e: unknown) =>
+  e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /fetch failed/i.test(e.message));
+
 /** Tool rounds per message. */
 const MAX_ROUNDS = 4;
 
@@ -41,6 +49,7 @@ async function generate(
   ai: GoogleGenAI,
   req: Omit<GenerateContentParameters, "model">,
   pinned: { model: string | null },
+  deadline: number,
 ): Promise<GenerateContentResponse> {
   const now = Date.now();
   const fresh = GEMINI_CHAIN.filter((m) => (coolingUntil.get(m) ?? 0) <= now);
@@ -49,12 +58,19 @@ async function generate(
   let last: unknown;
   for (const model of chain) {
     for (let attempt = 0; attempt < RETRIES; attempt++) {
+      const left = deadline - Date.now();
+      if (left < 1_000) throw new Error(`Gemini ran out of its ${TURN_BUDGET_MS / 1000}s budget`, { cause: last });
       try {
-        const res = await ai.models.generateContent({ ...req, model });
+        const res = await ai.models.generateContent({
+          ...req,
+          model,
+          config: { ...req.config, abortSignal: AbortSignal.timeout(Math.min(CALL_TIMEOUT_MS, left)) },
+        });
         pinned.model = model;
         return res;
       } catch (e) {
         last = e;
+        if (stalled(e)) break; // don't wait on a hung model twice: cool it and try the next
         if (!transient(e)) throw e;
         await sleep(800 * (attempt + 1));
       }
@@ -64,31 +80,28 @@ async function generate(
   throw last;
 }
 
-const tools = [getSolPriceTool];
-const declarations: FunctionDeclaration[] = tools.map((t) => ({
+const declarations: FunctionDeclaration[] = TOOLS.map((t) => ({
   name: t.name,
   description: t.description,
   parametersJsonSchema: t.parameters,
 }));
 
-async function runTool(name: string | undefined): Promise<Record<string, unknown>> {
-  const tool = tools.find((t) => t.name === name);
-  if (!tool) return { error: `Unknown tool: ${name}` };
-  try {
-    return { output: await tool.run({}) };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) };
-  }
-}
-
 /** Answers with Gemini. Throws on API errors and on blocked or empty replies. */
-export async function runGemini(turns: ChatTurn[]): Promise<{ reply: string; model: string }> {
+export async function runGemini(
+  turns: ChatTurn[],
+  image: ChatImage | undefined,
+  ctx: ToolContext,
+): Promise<{ reply: string; model: string }> {
   const ai = gemini();
-  const contents: Content[] = turns.map((t) => ({
+  const contents: Content[] = turns.map((t, i) => ({
     role: t.role === "assistant" ? "model" : "user",
-    parts: [{ text: t.content }],
+    parts:
+      image && i === turns.length - 1
+        ? [{ inlineData: { mimeType: image.mimeType, data: image.data } }, { text: t.content }]
+        : [{ text: t.content }],
   }));
   const pinned: { model: string | null } = { model: null };
+  const deadline = Date.now() + TURN_BUDGET_MS;
 
   for (let round = 0; round <= MAX_ROUNDS; round++) {
     const res = await generate(
@@ -102,6 +115,7 @@ export async function runGemini(turns: ChatTurn[]): Promise<{ reply: string; mod
         },
       },
       pinned,
+      deadline,
     );
     const model = pinned.model!;
     const content = res.candidates?.[0]?.content;
@@ -121,10 +135,13 @@ export async function runGemini(turns: ChatTurn[]): Promise<{ reply: string; mod
     }
     const results: Part[] = await Promise.all(
       calls.map(async (c) => ({
-        functionResponse: { id: c.id, name: c.name, response: await runTool(c.name) },
+        functionResponse: { id: c.id, name: c.name, response: toResponse(await runTool(c.name ?? "", c.args ?? {}, ctx)) },
       })),
     );
     contents.push({ role: "user", parts: results });
   }
   throw new Error(`Gemini did not finish within ${MAX_ROUNDS} tool rounds`);
 }
+
+const toResponse = (r: Awaited<ReturnType<typeof runTool>>): Record<string, unknown> =>
+  r.ok ? { output: r.output } : { error: r.error };

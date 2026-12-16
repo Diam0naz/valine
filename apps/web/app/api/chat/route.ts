@@ -1,11 +1,26 @@
 import { ChatError, chat } from "@/lib/chat";
-import type { ChatTurn } from "@/lib/tools";
+import type { ChatImage, ChatTurn } from "@/lib/tools";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// Gemini gets up to 50s, then Claude (with tools) needs time of its own.
+export const maxDuration = 120;
 
 const MAX_TURNS = 40;
 const MAX_CHARS = 4_000;
+/** ~4 MB image as base64. */
+const MAX_IMAGE_CHARS = 5_600_000;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/** Optional chart screenshot for the newest message. undefined = none, null = invalid. */
+function parseImage(body: unknown): ChatImage | undefined | null {
+  const img = (body as { image?: unknown })?.image;
+  if (img === undefined || img === null) return undefined;
+  const { mimeType, data } = img as Partial<ChatImage>;
+  if (typeof mimeType !== "string" || !IMAGE_TYPES.has(mimeType)) return null;
+  if (typeof data !== "string" || data.length === 0 || data.length > MAX_IMAGE_CHARS) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
+  return { mimeType: mimeType as ChatImage["mimeType"], data };
+}
 
 function parseTurns(body: unknown): ChatTurn[] | null {
   const messages = (body as { messages?: unknown })?.messages;
@@ -25,14 +40,16 @@ function parseTurns(body: unknown): ChatTurn[] | null {
 }
 
 export async function POST(req: Request) {
-  const turns = parseTurns(await req.json().catch(() => null));
-  if (!turns) {
+  const body = await req.json().catch(() => null);
+  const turns = parseTurns(body);
+  const image = parseImage(body);
+  if (!turns || image === null) {
     return Response.json({ error: "Invalid chat payload" }, { status: 400 });
   }
 
   try {
-    const { reply, provider, model } = await chat(turns);
-    return Response.json({ reply, provider, model });
+    const { reply, provider, model, focus } = await chat(turns, image);
+    return Response.json({ reply, provider, model, focus });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });
