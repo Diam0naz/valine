@@ -25,8 +25,9 @@ export interface PaneSpec {
 
 export const WINDOWS = ["left", "activity", "chat"] as const;
 export type WindowId = (typeof WINDOWS)[number];
-export type LeftTab = "feed" | "watchlist";
-export const ACTIVITY_TABS = ["pulse", "yield", "watchers", "journal"] as const;
+export const LEFT_TABS = ["feed", "attention", "watchlist"] as const;
+export type LeftTab = (typeof LEFT_TABS)[number];
+export const ACTIVITY_TABS = ["pulse", "portfolio", "yield", "watchers", "journal"] as const;
 export type ActivityTab = (typeof ACTIVITY_TABS)[number];
 
 /* ------------------------------------------------------------ drawings */
@@ -149,6 +150,8 @@ export type TerminalAction =
       activePane?: number;
     }
   | { type: "watchlist"; add?: string[]; remove?: string[] }
+  /** Build a portfolio plan in the Portfolio tab for the user to review and sign (never executes). */
+  | { type: "portfolio"; plan: "exit" | "rebalance"; sharePct?: number; symbols?: string[]; preset?: "defensive" | "balanced" | "aggressive" }
   | { type: "view"; open?: Partial<Record<WindowId, boolean>>; leftTab?: LeftTab; activityTab?: ActivityTab };
 
 /* ------------------------------------------------------------ parsing */

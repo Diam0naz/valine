@@ -23,6 +23,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "plan", usage: "/plan buy $20 if SOL breaks my trendline", hint: "Arm Jev with a trigger and an order" },
   { name: "yield", usage: "/yield [SPYx] [$1000]", hint: "Yield layer: rates, or the overlay ladder for a stock" },
   { name: "review", usage: "/review", hint: "How my trades are doing vs their thesis" },
+  { name: "exit", usage: "/exit [50] [BONK …]", hint: "Move a share of positions to USDC: review, then one signature" },
+  { name: "rebalance", usage: "/rebalance [defensive|balanced|aggressive]", hint: "Plan trades back to your target mix" },
   { name: "snap", usage: "/snap", hint: "Attach a picture of the active chart" },
   { name: "jev", usage: "/jev on|off", hint: "Turn Jev's live watch on or off" },
   { name: "clear", usage: "/clear", hint: "Clear the conversation" },
@@ -122,6 +124,22 @@ export function runCommand(text: string, ctx: { activePane: number; activeSymbol
         kind: "prompt",
         text: `What could ${sym} earn as a yield overlay on ${amount ? `$${toUsd(amount)}` : "$1000"}? Walk the ladder and show me the overlay card.`,
       };
+    }
+    case "exit": {
+      const isPct = (w: string) => /^\d{1,3}%?$/.test(w);
+      const pct = words.find(isPct);
+      const share = pct ? Math.min(100, Math.max(1, parseInt(pct, 10))) : undefined;
+      const symbols = words.filter((w) => !isPct(w)).map(parseSymbol).filter((s): s is string => !!s);
+      return {
+        kind: "actions",
+        actions: [{ type: "portfolio", plan: "exit", ...(share && { sharePct: share }), ...(symbols.length && { symbols }) }],
+        note: `Exit plan${symbols.length ? ` for ${symbols.join(", ")}` : ""}${share ? ` (${share}%)` : ""} is in Portfolio to review.`,
+      };
+    }
+    case "rebalance": {
+      const preset = (["defensive", "balanced", "aggressive"] as const).find((p) => p === words[0]?.toLowerCase());
+      if (words[0] && !preset) return { kind: "error", text: "Usage: /rebalance [defensive|balanced|aggressive]" };
+      return { kind: "actions", actions: [{ type: "portfolio", plan: "rebalance", ...(preset && { preset }) }], note: "Rebalance plan is in Portfolio to review." };
     }
     case "snap":
       return { kind: "local", op: "snap" };

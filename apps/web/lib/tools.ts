@@ -13,9 +13,11 @@ import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
 import { getFeed, type FeedToken } from "./feed";
 import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./jev/plans";
 import { getYieldBook } from "./yield/kamino";
+import { getSocial } from "./social/sources";
 import { OVERLAY_KINDS, YIELD_RAILS, overlaysFor, safeLtv, usMarketOpen, type OverlayKind, type OverlayRequest, type YieldAsset, type YieldBook } from "./yield/model";
 import {
   ACTIVITY_TABS,
+  LEFT_TABS,
   AGENT_TOOLS,
   LAYOUTS,
   parseAgentDrawing,
@@ -110,6 +112,19 @@ Yield on stock tokens (get_yield, plan_overlay):
 - plan_overlay shows the ladder as a card the user can simulate in paper. Overlays are paper only here:
   nothing is deposited or borrowed on-chain. Mention that xStocks aren't offered to US, UK, Canadian or
   Australian residents.
+
+Attention (get_attention):
+- For "what's CT talking about", hype or sentiment, call get_attention and report Fear & Greed, the hottest
+  topics with their outlets and linked tokens' moves, and what's heating up vs cooling. Coverage is not
+  price: say when they disagree. Attention is a reason to look, never a reason by itself to buy.
+
+Portfolio protection (prepare_portfolio_plan):
+- "Get me out", "save my funds", "move to stables", "the market is crashing" -> prepare_portfolio_plan with
+  plan 'exit' (sharePct and symbols if they said). "Rebalance" -> plan 'rebalance'. Say the plan is in the
+  Portfolio tab to review and sign; never say anything was sold. Exits into USDC skip their size and daily
+  limits (their choice); buys never do. Jev also watches for drawdowns, crashes and big losses and
+  pre-builds an exit; pulse events of kind "risk" are those alerts. Don't talk them into panic-selling:
+  give the facts (how far down, what's driving it) and let them choose how much to move.
 
 MEV:
 - propose_order returns Jev's MEV check (risk, slippage, whether Jev tightened it, dollars exposed). For
@@ -711,14 +726,14 @@ export const manageWatchlistTool: ChatTool = {
 export const showPanelTool: ChatTool = {
   name: "show_panel",
   description:
-    "Open or close the terminal's windows (left = Feed/Watchlist, activity = Pulse/Watchers/Journal, chat) and switch " +
+    "Open or close the terminal's windows (left = Feed/Attention/Watchlist, activity = Pulse/Watchers/Journal, chat) and switch " +
     "their tabs, e.g. to show the user the curated feed or Jev's pulse.",
   parameters: {
     type: "object",
     properties: {
       left: { type: "boolean" },
       activity: { type: "boolean" },
-      leftTab: { type: "string", enum: ["feed", "watchlist"] },
+      leftTab: { type: "string", enum: [...LEFT_TABS] },
       activityTab: { type: "string", enum: [...ACTIVITY_TABS] },
     },
     additionalProperties: false,
@@ -727,7 +742,7 @@ export const showPanelTool: ChatTool = {
     const open: Partial<Record<WindowId, boolean>> = {};
     if (typeof args.left === "boolean") open.left = args.left;
     if (typeof args.activity === "boolean") open.activity = args.activity;
-    const leftTab = args.leftTab === "feed" || args.leftTab === "watchlist" ? args.leftTab : undefined;
+    const leftTab = LEFT_TABS.find((t) => t === args.leftTab);
     const activityTab = ACTIVITY_TABS.find((t) => t === args.activityTab);
     if (leftTab) open.left = true;
     if (activityTab) open.activity = true;
@@ -957,6 +972,73 @@ export const planOverlayTool: ChatTool = {
   },
 };
 
+export const getAttentionTool: ChatTool = {
+  name: "get_attention",
+  description:
+    "What crypto media and search are fixated on now: Fear & Greed (with its 30-day trend), CoinGecko's most-searched " +
+    "coins, and CT topics (narratives and tokens) with attention, momentum (last 6h vs the 18h before), outlets, people " +
+    "named in coverage, linked tokens' 24h moves and the latest headlines. Use for 'what's CT talking about', 'sentiment', " +
+    "'what's the hype'. People are those named in coverage, not their own posts.",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+  run: async (_args, ctx) => {
+    const s = await getSocial();
+    ctx.actions.push({ type: "view", open: { left: true }, leftTab: "attention" });
+    return {
+      at: s.at,
+      fearGreed: s.fearGreed && { value: s.fearGreed.value, label: s.fearGreed.label, weekAgo: s.fearGreed.history.at(-8)?.value ?? null },
+      mostSearched: s.trending.slice(0, 10).map((t) => ({ symbol: t.symbol, name: t.name, change24h: t.change24h })),
+      topics: s.topics.slice(0, 10).map((t) => ({
+        topic: t.label,
+        tokens: t.tokens.map((x) => ({ symbol: x, change24h: s.markets[x]?.change24h ?? null })),
+        attention: t.attention,
+        momentum: t.momentum,
+        outlets: t.outlets,
+        people: t.voices.map((v) => v.name),
+        headlines: t.posts.slice(0, 3).map((p) => `${p.outlet}: ${p.title}`),
+      })),
+      sourcesDown: s.sources.filter((x) => !x.ok).map((x) => x.name),
+    };
+  },
+};
+
+export const preparePortfolioTool: ChatTool = {
+  name: "prepare_portfolio_plan",
+  description:
+    "Put a portfolio plan in the user's Portfolio tab for them to review and sign in one wallet prompt: " +
+    "'exit' moves sharePct (default: their protection setting) of every position, or only `symbols`, into USDC; " +
+    "'rebalance' plans swaps back to their target mix (optionally switching to a preset). The browser builds it from " +
+    "their live holdings. Nothing executes until they sign. Exits into USDC skip their size and daily limits.",
+  parameters: {
+    type: "object",
+    properties: {
+      plan: { type: "string", enum: ["exit", "rebalance"] },
+      sharePct: { type: "number", description: "exit: 1-100, share of each position to sell" },
+      symbols: { type: "array", items: { type: "string" }, description: "exit: only these tokens" },
+      preset: { type: "string", enum: ["defensive", "balanced", "aggressive"] },
+    },
+    required: ["plan"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const plan = args.plan === "rebalance" ? "rebalance" : args.plan === "exit" ? "exit" : null;
+    if (!plan) return { error: "plan must be exit or rebalance" };
+    const share = positive(args.sharePct);
+    const symbols = Array.isArray(args.symbols) ? args.symbols.map(parseSymbol).filter((s): s is string => !!s).slice(0, 10) : [];
+    const preset = (["defensive", "balanced", "aggressive"] as const).find((p) => p === args.preset);
+    ctx.actions.push({
+      type: "portfolio",
+      plan,
+      ...(share && { sharePct: Math.min(100, share) }),
+      ...(symbols.length && { symbols }),
+      ...(preset && { preset }),
+    });
+    return {
+      prepared: true,
+      note: "The plan is in the Portfolio tab with each swap listed. The user reviews, quotes and signs it there; tell them so. Nothing has been sold.",
+    };
+  },
+};
+
 export const TOOLS: ChatTool[] = [
   getTokenInfoTool,
   getSolPriceTool,
@@ -973,6 +1055,8 @@ export const TOOLS: ChatTool[] = [
   armPlanTool,
   getYieldTool,
   planOverlayTool,
+  getAttentionTool,
+  preparePortfolioTool,
 ];
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */

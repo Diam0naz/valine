@@ -211,13 +211,13 @@ export function Chat() {
     }
   }
 
-  const sendRef = useRef(send);
-  sendRef.current = send;
+  const sendRef = useRef(submit);
+  sendRef.current = submit;
   useEffect(() => {
     const on = (e: Event) => {
       const { text, send: go } = (e as CustomEvent<{ text: string; send: boolean }>).detail;
       useTerminal.getState().setOpen("chat", true);
-      if (go) void sendRef.current(text);
+      if (go) sendRef.current(text);
       else setInput(text);
     };
     window.addEventListener(ASK_EVENT, on);

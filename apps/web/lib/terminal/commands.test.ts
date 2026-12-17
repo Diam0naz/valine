@@ -50,3 +50,10 @@ test("mentions: $ for tokens (not money), @ for anything", () => {
   assert.deepEqual(filterMentions("@", "ju", all).map((m) => m.label), ["JUP", "pane 2"]);
   assert.deepEqual(applyMention("buy $ju now", { start: 4, query: "ju" }, all[0]!), { text: "buy $JUP  now", caret: 9 });
 });
+
+test("portfolio commands prepare plans, never trades", () => {
+  assert.deepEqual((runCommand("/exit 50 bonk wif", ctx) as { actions: unknown[] }).actions, [{ type: "portfolio", plan: "exit", sharePct: 50, symbols: ["BONK", "WIF"] }]);
+  assert.deepEqual((runCommand("/exit", ctx) as { actions: unknown[] }).actions, [{ type: "portfolio", plan: "exit" }]);
+  assert.deepEqual((runCommand("/rebalance defensive", ctx) as { actions: unknown[] }).actions, [{ type: "portfolio", plan: "rebalance", preset: "defensive" }]);
+  assert.equal(runCommand("/rebalance yolo", ctx)?.kind, "error");
+});

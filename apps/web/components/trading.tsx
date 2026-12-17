@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
+import { isExit } from "@/lib/portfolio/model";
 import { DEFAULT_RISK, normalizeSettings, spentSince, startOfDay, type RiskSettings } from "@valine/risk";
 import type { JournalDigest, JournalEntry, TradeContext } from "@/lib/order-types";
 
@@ -109,7 +110,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   journalRef.current = journal;
   const spentFor = (entries: JournalEntry[], mode: "paper" | "live", at: number) =>
     spentSince(
-      entries.filter((e) => e.status === "filled" && e.mode === mode).map((e) => ({ at: e.at, usd: e.usd })),
+      // Exits into stables don't use up the daily cap: they take risk off.
+      entries.filter((e) => e.status === "filled" && e.mode === mode && !isExit(e.input.mint, e.output.mint)).map((e) => ({ at: e.at, usd: e.usd })),
       startOfDay(at, new Date(at).getTimezoneOffset()),
     );
   const spentToday = spentFor(journal, settings.paper ? "paper" : "live", now);

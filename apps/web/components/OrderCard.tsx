@@ -7,6 +7,7 @@ import { checkTrade } from "@valine/risk";
 import type { JournalEntry, OrderDraft, OrderPreview } from "@/lib/order-types";
 import { auditFill } from "@/lib/jev/mev";
 import { useJev } from "@/lib/jev/store";
+import { isExit } from "@/lib/portfolio/model";
 import { useTrading } from "./trading";
 
 /** Stop and show the new numbers if the fresh quote at Confirm is this much worse than the preview. */
@@ -23,12 +24,12 @@ type State =
 const fmt = (n: number, max = 6) => n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? Math.min(max, 4) : max });
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s);
 }
-function fromBase64(b64: string): Uint8Array {
+export function fromBase64(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
@@ -40,10 +41,10 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
   const paper = trading.settings.paper;
 
   // Re-check the rails in the browser too: spend may have changed since the preview.
-  const local = checkTrade(
-    { tradeUsd: draft.usd, spentTodayUsd: trading.spentToday, walletUsd: trading.walletUsd },
-    trading.settings.risk,
-  );
+  // Exits into stables skip the rails, as on the server.
+  const local = isExit(draft.input.mint, draft.output.mint)
+    ? { ok: true as const, violations: [], warnings: [] }
+    : checkTrade({ tradeUsd: draft.usd, spentTodayUsd: trading.spentToday, walletUsd: trading.walletUsd }, trading.settings.risk);
   const tokenPrice = draft.side === "buy" ? draft.usd / draft.outAmount : draft.usd / draft.inAmount;
 
   async function confirm(acceptMoved?: OrderPreview) {

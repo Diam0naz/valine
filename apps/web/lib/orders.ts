@@ -1,4 +1,5 @@
 import "server-only";
+import { STABLE_MINTS, isExit } from "./portfolio/model";
 import { checkTrade, normalizeSettings } from "@valine/risk";
 import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, searchTokens, type JupiterOrder } from "./jupiter";
 import { assessMev, shouldCap } from "./jev/mev";
@@ -26,7 +27,7 @@ export function parseTradeContext(input: unknown): TradeContext {
   };
 }
 
-const STABLES = new Set([USDC_MINT, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
+const STABLES = STABLE_MINTS;
 
 /** Token liquidity in USD from Jupiter, for the MEV check. Unknown is fine: the check skips it. */
 async function liquidityOf(mint: string): Promise<number | null> {
@@ -82,12 +83,22 @@ export async function quote(
 ): Promise<QuoteResult> {
   if (p.input.mint === p.output.mint) throw new Error("Input and output are the same token.");
   if (!/^\d+$/.test(p.amountRaw) || p.amountRaw === "0") throw new Error("Invalid amount.");
-  const prices = await getPrices([p.input.mint, p.output.mint]);
-  const inputPrice = prices[p.input.mint];
-  if (!inputPrice) throw new Error(`No live USD price for ${p.input.symbol}, so the risk check can't run.`);
-  const usd = toUi(p.amountRaw, p.input.decimals) * inputPrice;
+  // An exit into a stablecoin needs no price lookup: the rails don't apply, and the stablecoin it
+  // returns is its dollar value. One less call to fail when everyone is selling at once.
+  const exit = isExit(p.input.mint, p.output.mint);
+  let usd = 0;
+  if (!exit) {
+    const prices = await getPrices([p.input.mint, p.output.mint]);
+    const inputPrice = prices[p.input.mint];
+    if (!inputPrice) throw new Error(`No live USD price for ${p.input.symbol}, so the risk check can't run.`);
+    usd = toUi(p.amountRaw, p.input.decimals) * inputPrice;
+  }
 
-  const check = checkTrade({ tradeUsd: usd, spentTodayUsd: trade.spentTodayUsd, walletUsd: trade.walletUsd }, trade.settings);
+  // A sell into a stablecoin reduces risk: the size and daily rails exist to stop risk being added,
+  // so they don't block getting out (the user's choice; they still sign it).
+  const check = exit
+    ? { ok: true, violations: [], warnings: [{ message: "Exit to a stablecoin: your size and daily limits don't apply." }] }
+    : checkTrade({ tradeUsd: usd, spentTodayUsd: trade.spentTodayUsd, walletUsd: trade.walletUsd }, trade.settings);
   if (!check.ok) return { ok: false, violations: check.violations.map((v) => v.message) };
 
   const req = { inputMint: p.input.mint, outputMint: p.output.mint, amount: p.amountRaw, taker };
@@ -98,6 +109,7 @@ export async function quote(
   if (!built(order)) {
     throw new Error(`Jupiter could not build this order: ${order.errorMessage ?? `code ${order.errorCode ?? "unknown"}`}`);
   }
+  if (exit) usd = toUi(order.outAmount, p.output.decimals);
   const impactOf = (o: JupiterOrder) =>
     typeof o.priceImpact === "number" ? o.priceImpact : o.priceImpactPct !== undefined ? Number(o.priceImpactPct) * 100 : NaN;
   const hops = (order.routePlan ?? []).length || 1;
@@ -146,6 +158,7 @@ export async function quote(
     slippageBps: typeof order.slippageBps === "number" ? order.slippageBps : null,
     minOutAmount: order.otherAmountThreshold ? toUi(order.otherAmountThreshold, p.output.decimals) : null,
     mev: { ...mev, capped },
+    ...(exit && { riskExempt: true }),
   };
   return { ok: true, preview, order };
 }

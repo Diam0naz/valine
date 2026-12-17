@@ -6,7 +6,7 @@ import type { Candle } from "../chart/types";
 import type { Drawing } from "../terminal/model";
 
 export type Severity = "info" | "notice" | "alert";
-export type SignalKind = "cross" | "zone" | "volume" | "rsi" | "breakout" | "impulse" | "mev" | "yield";
+export type SignalKind = "cross" | "zone" | "volume" | "rsi" | "breakout" | "impulse" | "mev" | "yield" | "risk";
 
 export interface Signal {
   /** Stable per bar: the same condition on the same bar has the same key. */

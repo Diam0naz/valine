@@ -1,5 +1,6 @@
 "use client";
 
+import { preparePlan } from "@/lib/portfolio/prepare";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { studyKey, studyLabel, type Study } from "@/lib/chart/analysis";
@@ -245,6 +246,12 @@ export const useTerminal = create<TerminalState>()(
               for (const r of a.remove ?? []) list = list.filter((x) => x !== r);
               for (const add of a.add ?? []) if (!list.includes(add)) list.push(add);
               set({ watchlist: list });
+              break;
+            }
+            case "portfolio": {
+              preparePlan(a);
+              get().setOpen("activity", true);
+              set({ activityTab: "portfolio" });
               break;
             }
             case "view": {

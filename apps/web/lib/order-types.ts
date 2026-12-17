@@ -34,6 +34,8 @@ export interface OrderPreview {
   minOutAmount?: number | null;
   /** Jev's MEV check; `capped` when Jev re-quoted with a tighter slippage than Jupiter picked. */
   mev?: MevCheck & { capped: boolean };
+  /** A sell into a stablecoin: the size and daily rails were not applied. */
+  riskExempt?: boolean;
 }
 
 /** What the chat proposes. Nothing runs until the user confirms (and, live, signs). */
