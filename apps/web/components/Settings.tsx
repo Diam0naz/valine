@@ -11,7 +11,7 @@ const FIELDS: { key: keyof RiskSettings; label: string; unit: string }[] = [
 
 /** Paper/live switch and risk limits. Paper mode and the limits are on by default. */
 export function Settings() {
-  const { settings, setRisk, resetRisk, setPaper, spentToday } = useTrading();
+  const { settings, setRisk, resetRisk, setPaper, setMevGuard, spentToday } = useTrading();
   const { risk, paper } = settings;
 
   function onPaperChange(next: boolean) {
@@ -28,14 +28,19 @@ export function Settings() {
     <details className="settings">
       <summary>
         <span className={`mode ${paper ? "paper" : "live"}`}>{paper ? "PAPER" : "LIVE"}</span>
-        <span className="muted">
-          ${spentToday.toFixed(2)} of ${risk.dailyCapUsd} today · max ${risk.maxTradeUsd}/trade
+        <span className="num settings-spend" title={`Max $${risk.maxTradeUsd} per trade`}>
+          ${spentToday.toFixed(2)} / ${risk.dailyCapUsd} today
         </span>
       </summary>
       <div className="settings-body">
+        <p className="label">Risk &amp; mode</p>
         <label className="toggle">
           <input type="checkbox" checked={paper} onChange={(e) => onPaperChange(e.target.checked)} />
           Paper mode (simulated fills, no signing)
+        </label>
+        <label className="toggle" title="Jev re-quotes with a tighter slippage when Jupiter's is looser than the trade needs, which shrinks what a sandwich can take. Can narrow routing.">
+          <input type="checkbox" checked={settings.mevGuard} onChange={(e) => setMevGuard(e.target.checked)} />
+          Jev MEV guard (cap slippage at what the quote needs)
         </label>
         {FIELDS.map((f) => (
           <label key={f.key}>

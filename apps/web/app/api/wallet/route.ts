@@ -46,7 +46,12 @@ export async function GET(req: Request) {
     for (let i = 0; i < mints.length; i += 50) Object.assign(prices, await getPrices(mints.slice(i, i + 50)));
     let usd = 0;
     for (const [mint, amount] of holdings) usd += amount * (prices[mint] ?? 0);
-    return Response.json({ usd, sol: holdings.get(SOL_MINT), unpriced: mints.filter((m) => !prices[m]).length });
+    const priced = [...holdings]
+      .filter(([mint]) => prices[mint])
+      .map(([mint, amount]) => ({ mint, amount, usd: amount * prices[mint]! }))
+      .sort((a, b) => b.usd - a.usd)
+      .slice(0, 100);
+    return Response.json({ usd, sol: holdings.get(SOL_MINT), unpriced: mints.filter((m) => !prices[m]).length, holdings: priced });
   } catch (err) {
     console.error("[wallet]", err);
     return Response.json({ error: err instanceof Error ? err.message : "Wallet lookup failed" }, { status: 502 });

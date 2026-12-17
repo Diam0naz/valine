@@ -1,5 +1,6 @@
 // Shared by the server (building orders) and the browser (cards, journal). No secrets here.
 import type { RiskSettings } from "@valine/risk";
+import type { MevCheck } from "./jev/mev";
 
 export interface TokenRef {
   mint: string;
@@ -28,6 +29,11 @@ export interface OrderPreview {
   /** Risk warnings (the trade is allowed). */
   warnings: string[];
   quotedAt: string;
+  /** Slippage tolerance on the order (bps) and the minimum output it allows. */
+  slippageBps?: number | null;
+  minOutAmount?: number | null;
+  /** Jev's MEV check; `capped` when Jev re-quoted with a tighter slippage than Jupiter picked. */
+  mev?: MevCheck & { capped: boolean };
 }
 
 /** What the chat proposes. Nothing runs until the user confirms (and, live, signs). */
@@ -51,6 +57,8 @@ export interface TradeContext {
   /** Connected wallet address, or null. */
   taker: string | null;
   paper: boolean;
+  /** Jev's MEV guard: cap Jupiter's slippage at what the quote needs. On unless turned off. */
+  mevGuard: boolean;
 }
 
 export interface JournalEntry {
@@ -76,6 +84,8 @@ export interface JournalEntry {
   thesis?: string;
   invalidation?: string;
   invalidationPrice?: number | null;
+  /** Live fills: how the fill compared with the quote (Jev's MEV audit). */
+  fillAudit?: { shortfallBps: number; suspicious: boolean; text: string };
   /** When a review first saw the price past invalidationPrice (sticky). */
   invalidatedAt?: number;
 }

@@ -1,6 +1,6 @@
-import { parseChartView } from "@/lib/chart/actions";
 import { ChatError, chat } from "@/lib/chat";
 import { parseJournalDigest, parseTradeContext } from "@/lib/orders";
+import { parseTerminalView } from "@/lib/terminal/model";
 import type { ChatImage, ChatTurn } from "@/lib/tools";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +41,10 @@ function parseTurns(body: unknown): ChatTurn[] | null {
   return turns;
 }
 
+/** Jev's recent events as the browser summarised them: short lines, at most ten. */
+const parsePulse = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 10).map((s) => s.slice(0, 200)) : [];
+
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const turns = parseTurns(body);
@@ -52,9 +56,10 @@ export async function POST(req: Request) {
   try {
     const trade = parseTradeContext((body as { trade?: unknown }).trade);
     const journal = parseJournalDigest((body as { journal?: unknown }).journal);
-    const chart = parseChartView((body as { chart?: unknown }).chart);
-    const { reply, provider, model, focus, orders, watches, chartActions } = await chat(turns, trade, image, journal, chart);
-    return Response.json({ reply, provider, model, focus, orders, watches, chartActions });
+    const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
+    const pulse = parsePulse((body as { pulse?: unknown }).pulse);
+    const { reply, provider, model, focus, orders, watches, actions, plans, overlays } = await chat(turns, trade, image, journal, terminal, pulse);
+    return Response.json({ reply, provider, model, focus, orders, watches, actions, plans, overlays });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });

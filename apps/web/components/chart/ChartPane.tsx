@@ -3,8 +3,9 @@
 // Ported from attention-fi app/trading_terminal/src/components/chart/ChartPane.tsx.
 // Kept: the lightweight-charts 4.2 setup, candle + volume series, history/live
 // updates, left-edge backfill, OHLCV legend and bar-close countdown.
-// Dropped: chart types, indicators, drawings, multi-pane sync and order lines.
+// Dropped: chart types and multi-pane sync. Drawings live in ./drawing/DrawingLayer.
 
+import { registerChart } from "@/lib/chart/snapshot";
 import {
   ColorType,
   createChart,
@@ -19,12 +20,13 @@ import {
   type MouseEventParams,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CandleFeed } from "@/lib/chart/feed";
 import { fmtCompact, fmtCountdown, fmtPercent, fmtPrice } from "@/lib/chart/format";
 import { readChartTheme, type ChartTheme } from "@/lib/chart/theme";
 import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
+import { DrawingLayer } from "./drawing/DrawingLayer";
 
 const BACKFILL_TRIGGER_BARS = 60;
 
@@ -53,7 +55,7 @@ export interface ChartLine {
 }
 
 /** Study colours, in order of the studies on the chart. */
-const STUDY_COLORS = ["#f5a623", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
+const STUDY_COLORS = ["#7aa2f7", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
 const WARN = "#e5b84d";
 /** Levels further than this from the last price don't stretch the price scale. */
 const AUTOSCALE_REACH = 0.3;
@@ -62,11 +64,20 @@ const OSC_BAND = 0.16;
 export function ChartPane({
   feed,
   symbol,
+  label,
+  chartKey,
+  active = true,
   lines = [],
   studies = [],
 }: {
   feed: CandleFeed;
   symbol: string;
+  /** legend text, e.g. SOL/USDT; defaults to the symbol */
+  label?: string;
+  /** whose drawings to show (lib/terminal chartKey) */
+  chartKey: string;
+  /** the active pane takes drawing input and shortcuts */
+  active?: boolean;
   lines?: ChartLine[];
   studies?: Study[];
 }) {
@@ -74,8 +85,10 @@ export function ChartPane({
   const legendRef = useRef<HTMLDivElement | null>(null);
   const countdownRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const [ready, setReady] = useState<{ chart: IChartApi; series: ISeriesApi<"Candlestick"> } | null>(null);
 
   /* ----- chart lifecycle ------------------------------------------------ */
 
@@ -118,7 +131,11 @@ export function ChartPane({
     });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });
     chartRef.current = chart;
+    setReady({ chart, series: seriesRef.current });
+    const unregister = paneRef.current ? registerChart(paneRef.current, chart) : () => {};
     return () => {
+      unregister();
+      setReady(null);
       chartRef.current = null;
       seriesRef.current = null;
       volumeRef.current = null;
@@ -267,6 +284,7 @@ export function ChartPane({
       }),
     );
     return () => {
+      if (seriesRef.current !== series) return; // chart already torn down
       for (const l of made) series.removePriceLine(l);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -352,6 +370,9 @@ export function ChartPane({
     return () => {
       unsub();
       if (pending) clearTimeout(pending);
+      // The chart effect's cleanup runs first on unmount and has already removed the
+      // chart (and its "vol" scale with it): touching it now would throw.
+      if (chartRef.current !== chart) return;
       for (const m of made) for (const s of m.series) chart.removeSeries(s);
       chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.2 } });
       chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
@@ -359,10 +380,10 @@ export function ChartPane({
   }, [studiesKey, feed]);
 
   return (
-    <div className="chart-pane">
+    <div ref={paneRef} className="chart-pane">
       <div ref={containerRef} className="chart-canvas" />
       <div ref={legendRef} className="chart-legend">
-        <span className="chart-symbol">{symbol}</span>
+        <span className="chart-symbol">{label ?? symbol}</span>
         <LegendCell label="O" cell="o" />
         <LegendCell label="H" cell="h" />
         <LegendCell label="L" cell="l" />
@@ -371,6 +392,9 @@ export function ChartPane({
         <span data-cell="chg" />
       </div>
       <div ref={countdownRef} className="chart-countdown" />
+      {ready && (
+        <DrawingLayer chart={ready.chart} series={ready.series} chartKey={chartKey} feed={feed} container={containerRef} active={active} />
+      )}
     </div>
   );
 }

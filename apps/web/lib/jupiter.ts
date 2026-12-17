@@ -183,9 +183,12 @@ export async function getOrder(p: {
   amount: string;
   /** wallet that will sign; omit for a quote only */
   taker?: string;
+  /** Fixed slippage (Jev's MEV cap). Omit to let Jupiter pick it in real time. */
+  slippageBps?: number;
 }): Promise<JupiterOrder> {
   const qs = new URLSearchParams({ inputMint: p.inputMint, outputMint: p.outputMint, amount: p.amount });
   if (p.taker) qs.set("taker", p.taker);
+  if (p.slippageBps !== undefined) qs.set("slippageBps", String(Math.round(p.slippageBps)));
   const ref = referralParams();
   if (!ref) return { ...(await getJson<JupiterOrder>(`/swap/v2/order?${qs}`)), referralFeeBps: null };
 

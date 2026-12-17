@@ -1,9 +1,17 @@
 "use client";
 
-import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import type { ChartAction, ChartView } from "@/lib/chart/actions";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { describePlan, type Plan } from "@/lib/jev/plans";
+import { pulseDigest, useJev } from "@/lib/jev/store";
+import type { TerminalAction } from "@/lib/terminal/model";
+import { terminalSnapshot, useTerminal } from "@/lib/terminal/store";
 import type { OrderDraft, Watch } from "@/lib/order-types";
+import { runCommand } from "@/lib/terminal/commands";
+import { snapshotActive } from "@/lib/chart/snapshot";
+import type { OverlayRequest } from "@/lib/yield/model";
+import { ChatInput } from "./ChatInput";
 import { OrderCard } from "./OrderCard";
+import { OverlayCardFor } from "./yield/OverlayCard";
 import { useTrading } from "./trading";
 import { useWatchers } from "./watchers";
 
@@ -17,13 +25,29 @@ type Turn = {
   preview?: string;
   orders?: OrderDraft[];
   watches?: Watch[];
+  plans?: Plan[];
+  overlays?: OverlayRequest[];
 };
 
+/** A line under the log from a local command (no model call): a result, an error or the help list. */
+type Notice = { text: string; tone: "ok" | "error" | "help" };
+const DRAFT_KEY = "valine.chat.draft";
+
+/** Other windows (feed, pulse) hand the chat a question with this event. `send: false` only fills the box. */
+export const ASK_EVENT = "valine:ask";
+export function ask(text: string, send = true) {
+  window.dispatchEvent(new CustomEvent(ASK_EVENT, { detail: { text, send } }));
+}
+
 const SUGGESTIONS = [
+  "/analyze",
+  "/yield SPYx $1000",
   "What's the SOL price right now?",
   "Tell me about JUP",
   "Buy $10 of SOL",
-  "Do technical analysis on this chart",
+  "Do technical analysis on this chart and draw it",
+  "Brief me: what's moving in the feed?",
+  "Watch SOL, JUP, BONK and WIF on a 4-chart grid",
   "Tell me if SOL drops 5% and have a $20 buy ready",
   "Review my trades",
 ];
@@ -44,18 +68,11 @@ async function toImage(file: File): Promise<Image> {
   return { mimeType: "image/jpeg", data: preview.slice(preview.indexOf(",") + 1), preview };
 }
 
-export function Chat({
-  onFocusToken,
-  chart,
-  onChartActions,
-}: {
-  onFocusToken?: (symbol: string) => void;
-  /** The chart on screen, so "this chart" means something to the model. */
-  chart?: ChartView;
-  onChartActions?: (actions: ChartAction[]) => void;
-}) {
+/** The System 2 chat: sees the whole terminal and Jev's pulse with every message, and can drive both. */
+export function Chat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [image, setImage] = useState<Image | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -64,6 +81,61 @@ export function Chat({
   const fileRef = useRef<HTMLInputElement>(null);
   const { tradeContext, journalDigest } = useTrading();
   const { addWatches } = useWatchers();
+
+  // The draft survives a reload.
+  useEffect(() => {
+    const d = localStorage.getItem(DRAFT_KEY);
+    if (d) setInput(d);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        if (input) localStorage.setItem(DRAFT_KEY, input);
+        else localStorage.removeItem(DRAFT_KEY);
+      } catch {
+        /* storage blocked */
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [input]);
+
+  function snap() {
+    try {
+      const shot = snapshotActive();
+      if (!shot) return setNotice({ text: "No chart on screen to attach.", tone: "error" });
+      setImage(shot);
+      setNotice(null);
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : "Couldn't capture the chart.", tone: "error" });
+    }
+  }
+
+  /** What the input submits: a /command runs here or becomes a prompt; anything else is sent as typed. */
+  function submit(raw: string) {
+    const term = useTerminal.getState();
+    const r = runCommand(raw, { activePane: term.activePane, activeSymbol: term.panes[term.activePane]?.symbol });
+    if (!r) return void send(raw);
+    setNotice(null);
+    switch (r.kind) {
+      case "prompt":
+        return void send(r.text);
+      case "actions":
+        term.apply(r.actions);
+        setInput("");
+        return setNotice({ text: r.note, tone: "ok" });
+      case "jev":
+        useJev.getState().setEnabled(r.on);
+        setInput("");
+        return setNotice({ text: `Jev ${r.on ? "is watching" : "is off"}.`, tone: "ok" });
+      case "local":
+        setInput("");
+        if (r.op === "clear") return setTurns([]);
+        if (r.op === "snap") return snap();
+        return setNotice({ text: r.text ?? "", tone: "help" });
+      case "error":
+        return setNotice({ text: r.text, tone: "error" });
+    }
+  }
 
   async function attach(file: File | undefined | null) {
     if (!file) return;
@@ -94,7 +166,8 @@ export function Chat({
           ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
           trade: tradeContext(),
           journal: journalDigest(),
-          ...(chart && { chart }),
+          terminal: terminalSnapshot(),
+          pulse: pulseDigest(),
         }),
       });
       const data = (await res.json()) as {
@@ -103,17 +176,29 @@ export function Chat({
         focus?: string;
         orders?: OrderDraft[];
         watches?: Watch[];
-        chartActions?: ChartAction[];
+        actions?: TerminalAction[];
+        plans?: Plan[];
+        overlays?: OverlayRequest[];
         error?: string;
       };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
       setTurns([
         ...next,
-        { role: "assistant", content: data.reply, model: data.model, orders: data.orders, watches: data.watches },
+        {
+          role: "assistant",
+          content: data.reply,
+          model: data.model,
+          orders: data.orders,
+          watches: data.watches,
+          plans: data.plans,
+          overlays: data.overlays,
+        },
       ]);
       if (data.watches?.length) addWatches(data.watches);
-      if (data.chartActions?.length) onChartActions?.(data.chartActions);
-      else if (data.focus) onFocusToken?.(data.focus);
+      if (data.plans?.length) useJev.getState().addPlans(data.plans);
+      const term = useTerminal.getState();
+      if (data.actions?.length) term.apply(data.actions);
+      else if (data.focus && data.focus !== term.panes[term.activePane]?.symbol) term.showToken(term.activePane, data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);
@@ -126,10 +211,18 @@ export function Chat({
     }
   }
 
-  function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    void send(input);
-  }
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { text, send: go } = (e as CustomEvent<{ text: string; send: boolean }>).detail;
+      useTerminal.getState().setOpen("chat", true);
+      if (go) void sendRef.current(text);
+      else setInput(text);
+    };
+    window.addEventListener(ASK_EVENT, on);
+    return () => window.removeEventListener(ASK_EVENT, on);
+  }, []);
 
   function onDrop(e: DragEvent) {
     e.preventDefault();
@@ -146,7 +239,7 @@ export function Chat({
   }
 
   return (
-    <section
+    <div
       className={`chat${dragging ? " dragging" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
@@ -154,22 +247,25 @@ export function Chat({
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
+      onPaste={onPaste}
     >
       <div className="log">
         {turns.length === 0 && (
-          <>
+          <div className="chat-intro">
+            <p className="label">Try</p>
             <div className="suggestions">
               {SUGGESTIONS.map((q) => (
-                <button key={q} className="suggestion" onClick={() => void send(q)} disabled={busy}>
+                <button key={q} className="suggestion" onClick={() => submit(q)} disabled={busy}>
                   {q}
                 </button>
               ))}
             </div>
-            <p className="muted">Ask about any Solana token, or drop a chart screenshot here.</p>
-          </>
+            <p className="empty">Ask about any Solana token, drop a chart screenshot here, or type / for commands.</p>
+          </div>
         )}
         {turns.map((t, i) => (
           <div key={i} className={`turn ${t.role}`}>
+            <span className="turn-role">{t.role === "user" ? "You" : "Valine"}</span>
             {t.preview && <img className="shot" src={t.preview} alt="Attached chart" />}
             <p>{t.content}</p>
             {t.model && <small className="model">{t.model}</small>}
@@ -179,13 +275,36 @@ export function Chat({
                 {w.order ? `, ${w.order.side} order ready when it fires` : ""}. See Watchers.
               </p>
             ))}
+            {t.plans?.map((p) => (
+              <p key={p.id} className="watch-set">
+                Jev armed: {describePlan(p)}. See Pulse.
+              </p>
+            ))}
             {t.orders?.map((o) => <OrderCard key={o.id} draft={o} />)}
+            {t.overlays?.map((o) => (
+              <OverlayCardFor key={o.id} token={o.token} positionUsd={o.positionUsd} ltv={o.ltv} highlight={o.kind} />
+            ))}
           </div>
         ))}
-        {busy && <p className="turn assistant muted">Thinking…</p>}
+        {busy && (
+          <div className="turn assistant thinking">
+            <span className="turn-role">Valine</span>
+            <p>
+              Thinking<span className="dots" aria-hidden />
+            </p>
+          </div>
+        )}
         <div ref={endRef} />
       </div>
       {error && <p className="error">{error}</p>}
+      {notice && (
+        <div className={`chat-notice ${notice.tone}`}>
+          {notice.tone === "help" ? <pre>{notice.text}</pre> : <span>{notice.text}</span>}
+          <button type="button" className="link" onClick={() => setNotice(null)} aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
       {image && (
         <div className="attachment">
           <img src={image.preview} alt="Chart to send" />
@@ -194,32 +313,25 @@ export function Chat({
           </button>
         </div>
       )}
-      <form onSubmit={onSubmit}>
-        <button type="button" className="attach" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach a chart screenshot">
-          +
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          hidden
-          onChange={(e) => {
-            void attach(e.target.files?.[0]);
-            e.target.value = "";
-          }}
-        />
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onPaste={onPaste}
-          placeholder={image ? "Add a question, or just send the chart…" : "Ask Valine…"}
-          maxLength={4000}
-          disabled={busy}
-        />
-        <button type="submit" disabled={busy || (!input.trim() && !image)}>
-          Send
-        </button>
-      </form>
-    </section>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        hidden
+        onChange={(e) => {
+          void attach(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      <ChatInput
+        value={input}
+        onChange={setInput}
+        onSubmit={submit}
+        onAttach={() => fileRef.current?.click()}
+        onSnap={snap}
+        busy={busy}
+        hasImage={!!image}
+      />
+    </div>
   );
 }

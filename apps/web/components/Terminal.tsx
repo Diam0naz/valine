@@ -1,71 +1,222 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { ChartPanel } from "@/components/chart/ChartPanel";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
+import { ChartWindow } from "@/components/chart/ChartWindow";
 import { Chat } from "@/components/Chat";
+import { Feed } from "@/components/Feed";
+import { JevEngine } from "@/components/jev/JevEngine";
+import { YieldWatch } from "@/components/jev/YieldWatch";
+import { Pulse } from "@/components/jev/Pulse";
 import { Journal } from "@/components/Journal";
+import { MenuBar } from "@/components/MenuBar";
+import { useTrading } from "@/components/trading";
+import { Watchlist } from "@/components/Watchlist";
 import { WatchersPanel } from "@/components/WatchersPanel";
-import type { Study } from "@/lib/chart/analysis";
-import type { AgentLevel, ChartAction } from "@/lib/chart/actions";
-import type { Timeframe } from "@/lib/chart/types";
+import { YieldPanel } from "@/components/yield/YieldPanel";
+import { useYield } from "@/lib/yield/store";
+import { useWatchers } from "@/components/watchers";
+import { Window } from "@/components/ui/Window";
+import { useJev } from "@/lib/jev/store";
+import type { ActivityTab, LeftTab, WindowId } from "@/lib/terminal/model";
+import { useTerminal } from "@/lib/terminal/store";
+
+const NARROW = "(max-width: 960px)";
 
 /**
- * Chart beside the chat. The chat sees which pair and timeframe are on screen, and can switch
- * them, draw levels and add indicators (chart actions, applied here in order).
+ * The desk: feed/watchlist | chart grid over activity (Jev's pulse, watchers, journal) | chat.
+ * Everything lives in the terminal store, so the agent can drive it like the user does: windows open
+ * and close from the store, panes resize and remember their sizes, Alt+1/2/3 toggle windows.
  */
 export function Terminal() {
-  const [base, setBase] = useState("SOL");
-  const [tf, setTf] = useState<Timeframe>("1h");
-  const [levels, setLevels] = useState<AgentLevel[]>([]);
-  const [studies, setStudies] = useState<Study[]>([]);
+  const narrow = useMedia(NARROW);
+  const open = useTerminal((s) => s.open);
+  const setOpen = useTerminal((s) => s.setOpen);
 
-  const clearAnalysis = useCallback(() => {
-    setLevels([]);
-    setStudies([]);
-  }, []);
+  const refs: Record<WindowId, RefObject<ImperativePanelHandle | null>> = {
+    left: useRef<ImperativePanelHandle>(null),
+    activity: useRef<ImperativePanelHandle>(null),
+    chat: useRef<ImperativePanelHandle>(null),
+  };
 
-  const applyChartActions = useCallback((actions: ChartAction[]) => {
-    for (const a of actions) {
-      // A new pair makes the old levels meaningless.
-      if (a.clear || a.symbol) {
-        setLevels([]);
-        setStudies([]);
-      }
-      if (a.symbol) setBase(a.symbol);
-      if (a.timeframe) setTf(a.timeframe);
-      if (a.levels) setLevels((cur) => [...cur, ...a.levels!].slice(-12));
-      if (a.studies) {
-        setStudies((cur) => {
-          const next = [...cur];
-          for (const s of a.studies!) {
-            if (!next.some((n) => n.type === s.type && n.period === s.period)) next.push(s);
-          }
-          return next.slice(-5);
-        });
-      }
+  // The store says which windows are open (the user or the agent may change it); panels follow.
+  useEffect(() => {
+    if (narrow) return;
+    for (const id of Object.keys(refs) as WindowId[]) {
+      const p = refs[id].current;
+      if (!p) continue;
+      if (open[id] && p.isCollapsed()) p.expand();
+      else if (!open[id] && !p.isCollapsed()) p.collapse();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, narrow]);
+
+  useEffect(() => {
+    const keys: Record<string, WindowId> = { "1": "left", "2": "activity", "3": "chat" };
+    const onKey = (e: KeyboardEvent) => {
+      const id = e.altKey && !e.ctrlKey && !e.metaKey ? keys[e.code.replace("Digit", "")] : undefined;
+      if (!id) return;
+      e.preventDefault();
+      const s = useTerminal.getState();
+      s.setOpen(id, !s.open[id]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const toggle = (id: WindowId) => setOpen(id, !useTerminal.getState().open[id]);
+  const close = (id: WindowId) => (narrow ? undefined : () => setOpen(id, false));
+
+  const left = <LeftWindow onClose={close("left")} />;
+  const chart = <ChartWindow />;
+  const activity = <ActivityWindow onClose={close("activity")} />;
+  const chat = (
+    <Window title="Chat" meta="system 2" onClose={close("chat")} bodyClassName="flush">
+      <Chat />
+    </Window>
+  );
 
   return (
-    <div className="terminal">
-      <div className="left">
-        <ChartPanel
-          base={base}
-          onBaseChange={(b) => {
-            setBase(b);
-            setLevels([]);
-          }}
-          tf={tf}
-          onTfChange={setTf}
-          agentLevels={levels}
-          studies={studies}
-          onRemoveStudy={(i) => setStudies((cur) => cur.filter((_, j) => j !== i))}
-          onClearAnalysis={clearAnalysis}
-        />
-        <WatchersPanel />
-        <Journal />
-      </div>
-      <Chat onFocusToken={setBase} chart={{ symbol: base, timeframe: tf }} onChartActions={applyChartActions} />
+    <div className="desktop">
+      <JevEngine />
+      <YieldWatch />
+      <MenuBar open={narrow ? null : open} onToggle={toggle} />
+      {narrow ? (
+        <div className="stack">
+          <div className="stack-chart">{chart}</div>
+          <div className="stack-chat">{chat}</div>
+          <div className="stack-short">{activity}</div>
+          <div className="stack-short">{left}</div>
+        </div>
+      ) : (
+        <div className="workspace">
+          <PanelGroup direction="horizontal" autoSaveId="valine.layout.h2">
+            <Pane id="left" paneRef={refs.left} order={1} defaultSize={19} minSize={13} maxSize={30} onOpen={setOpen}>
+              {left}
+            </Pane>
+            <Gutter />
+            <Panel order={2} defaultSize={55} minSize={30}>
+              <PanelGroup direction="vertical" autoSaveId="valine.layout.v2">
+                <Panel order={1} defaultSize={68} minSize={30}>
+                  {chart}
+                </Panel>
+                <Gutter />
+                <Pane id="activity" paneRef={refs.activity} order={2} defaultSize={32} minSize={14} maxSize={60} onOpen={setOpen}>
+                  {activity}
+                </Pane>
+              </PanelGroup>
+            </Panel>
+            <Gutter />
+            <Pane id="chat" paneRef={refs.chat} order={3} defaultSize={26} minSize={18} maxSize={45} onOpen={setOpen}>
+              {chat}
+            </Pane>
+          </PanelGroup>
+        </div>
+      )}
     </div>
   );
+}
+
+/** A collapsible panel that reports open/closed back to the store. */
+function Pane({
+  id,
+  paneRef,
+  onOpen,
+  children,
+  ...size
+}: {
+  id: WindowId;
+  paneRef: RefObject<ImperativePanelHandle | null>;
+  onOpen: (id: WindowId, open: boolean) => void;
+  order: number;
+  defaultSize: number;
+  minSize: number;
+  maxSize: number;
+  children: ReactNode;
+}) {
+  return (
+    <Panel
+      ref={paneRef}
+      id={id}
+      collapsible
+      collapsedSize={0}
+      onCollapse={() => onOpen(id, false)}
+      onExpand={() => onOpen(id, true)}
+      {...size}
+    >
+      {children}
+    </Panel>
+  );
+}
+
+function Gutter() {
+  return <PanelResizeHandle className="gutter" />;
+}
+
+function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: T; label: string; count?: number; hot?: boolean }[]; value: T; onChange: (t: T) => void }) {
+  return (
+    <span className="tabs" role="tablist">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={value === t.id}
+          className={`tab${value === t.id ? " on" : ""}`}
+          onClick={() => onChange(t.id)}
+        >
+          {t.label}
+          {!!t.count && <span className={`tab-count${t.hot ? " hot" : ""}`}>{t.count > 99 ? "99+" : t.count}</span>}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+function LeftWindow({ onClose }: { onClose?: () => void }) {
+  const tab = useTerminal((s) => s.leftTab);
+  const setTab = useTerminal((s) => s.setLeftTab);
+  const tabs: { id: LeftTab; label: string }[] = [
+    { id: "feed", label: "Feed" },
+    { id: "watchlist", label: "Watchlist" },
+  ];
+  return (
+    <Window onClose={onClose} bodyClassName="flush" title={<Tabs tabs={tabs} value={tab} onChange={setTab} />}>
+      {tab === "feed" ? <Feed /> : <Watchlist />}
+    </Window>
+  );
+}
+
+function ActivityWindow({ onClose }: { onClose?: () => void }) {
+  const tab = useTerminal((s) => s.activityTab);
+  const setTab = useTerminal((s) => s.setActivityTab);
+  const { watches } = useWatchers();
+  const { journal } = useTrading();
+  const unread = useJev((s) => s.unread);
+  const firedPlans = useJev((s) => s.plans.filter((p) => p.firedAt !== null).length);
+  const pending = watches.filter((w) => w.triggeredAt === null).length;
+  const overlays = useYield((s) => s.overlays.length);
+  const tabs: { id: ActivityTab; label: string; count?: number; hot?: boolean }[] = [
+    { id: "pulse", label: "Pulse", count: tab === "pulse" ? firedPlans : unread, hot: firedPlans > 0 },
+    { id: "yield", label: "Yield", count: overlays },
+    { id: "watchers", label: "Watchers", count: pending },
+    { id: "journal", label: "Journal", count: journal.length },
+  ];
+  return (
+    <Window onClose={onClose} title={<Tabs tabs={tabs} value={tab} onChange={setTab} />}>
+      {tab === "pulse" ? <Pulse /> : tab === "yield" ? <YieldPanel /> : tab === "watchers" ? <WatchersPanel /> : <Journal />}
+    </Window>
+  );
+}
+
+function useMedia(query: string): boolean {
+  const [match, setMatch] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    setMatch(mq.matches);
+    const on = (e: MediaQueryListEvent) => setMatch(e.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return match;
 }

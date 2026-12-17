@@ -19,11 +19,10 @@ export function WalletPanel() {
     <div className="wallet">
       <WalletMultiButton />
       {address && (
-        <p className="muted">
-          {address.slice(0, 4)}…{address.slice(-4)}
-          {/* Mainnet value (SOL + tokens Jupiter can price), used for the wallet-share warning. */}
-          {walletUsd !== null && <> · ${walletUsd.toFixed(2)} on mainnet</>}
-        </p>
+        // Mainnet value (SOL + tokens Jupiter can price), used for the wallet-share warning.
+        <span className="wallet-value num" title={`${address} · value on mainnet`}>
+          {walletUsd !== null ? `$${walletUsd.toFixed(2)}` : "…"}
+        </span>
       )}
     </div>
   );

@@ -9,7 +9,10 @@ const HOSTS = [
   { rest: "https://api.binance.com/api/v3", ws: "wss://stream.binance.com:9443/stream" },
   { rest: "https://data-api.binance.vision/api/v3", ws: "wss://data-stream.binance.vision/stream" },
 ] as const;
-let hostIndex = 0;
+/** Host REST requests start at: the last one that answered. */
+let restIndex = 0;
+/** Host the socket connects to; moves on when a connection never opens. Kept apart from REST. */
+let wsIndex = 0;
 
 /**
  * One shared multiplexed socket for the whole app. Streams are refcounted:
@@ -46,7 +49,7 @@ class BinanceSocket {
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) return;
     this.closedByUser = false;
     this.setStatus("connecting");
-    const ws = new WebSocket(HOSTS[hostIndex]!.ws);
+    const ws = new WebSocket(HOSTS[wsIndex]!.ws);
     this.ws = ws;
     let opened = false;
 
@@ -74,7 +77,7 @@ class BinanceSocket {
       this.ws = null;
       if (this.closedByUser) return;
       // Never opened: likely blocked here, so try the other host next time.
-      if (!opened) hostIndex = (hostIndex + 1) % HOSTS.length;
+      if (!opened) wsIndex = (wsIndex + 1) % HOSTS.length;
       this.setStatus("down");
       if (this.listeners.size > 0) this.scheduleReconnect();
     };
@@ -145,6 +148,69 @@ interface KlineEvent {
   };
 }
 
+/** GET a public REST path, starting at the host that last worked; 403/451 (regional block) try the next. */
+/** A host that doesn't answer in this long counts as down (a blackholed host would otherwise hang for minutes). */
+const REST_TIMEOUT_MS = 8_000;
+
+async function restGet(query: string, what: string): Promise<Response> {
+  let lastError: unknown = null;
+  // Snapshot the start: concurrent requests move restIndex, and re-reading it mid-loop
+  // could send this request back to the host that just failed.
+  const first = restIndex;
+  for (let i = 0; i < HOSTS.length; i++) {
+    const idx = (first + i) % HOSTS.length;
+    try {
+      const r = await fetch(`${HOSTS[idx]!.rest}/${query}`, { signal: AbortSignal.timeout(REST_TIMEOUT_MS) });
+      if (r.status === 403 || r.status === 451) {
+        lastError = new Error(`Binance ${what} ${r.status}`);
+        continue;
+      }
+      restIndex = idx;
+      if (!r.ok) throw new Error(`Binance ${what} ${r.status}`);
+      return r;
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith(`Binance ${what}`)) throw e; // final HTTP error
+      lastError = e; // network failure or CORS block
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Binance unreachable");
+}
+
+/** 24h rolling stats for one pair. */
+export interface Ticker {
+  symbol: string;
+  last: number;
+  open: number;
+  high: number;
+  low: number;
+  /** quote-asset (USDT) volume */
+  quoteVolume: number;
+  changePct: number;
+}
+
+interface MiniTickerEvent {
+  s: string;
+  c: string;
+  o: string;
+  h: string;
+  l: string;
+  q: string;
+}
+
+function toTicker(symbol: string, c: string, o: string, h: string, l: string, q: string): Ticker {
+  const last = parseFloat(c);
+  const open = parseFloat(o);
+  return {
+    symbol,
+    last,
+    open,
+    high: parseFloat(h),
+    low: parseFloat(l),
+    quoteVolume: parseFloat(q),
+    changePct: open > 0 ? ((last - open) / open) * 100 : 0,
+  };
+}
+
 export class BinanceProvider implements CandleProvider {
   readonly name = "binance";
   private socket = new BinanceSocket();
@@ -155,28 +221,10 @@ export class BinanceProvider implements CandleProvider {
     from: number,
     to: number,
   ): Promise<Candle[]> {
-    const query = `klines?symbol=${symbol.toUpperCase()}&interval=${tf}&startTime=${from * 1000}&endTime=${to * 1000}&limit=1000`;
-    let res: Response | null = null;
-    let lastError: unknown = null;
-    // Start at the host that last worked, then try the others.
-    for (let i = 0; i < HOSTS.length; i++) {
-      const idx = (hostIndex + i) % HOSTS.length;
-      try {
-        const r = await fetch(`${HOSTS[idx]!.rest}/${query}`);
-        // 403/451 mean a regional block: try the next host. Anything else is final.
-        if (r.status === 403 || r.status === 451) {
-          lastError = new Error(`Binance klines ${r.status}`);
-          continue;
-        }
-        hostIndex = idx;
-        res = r;
-        break;
-      } catch (e) {
-        lastError = e; // network failure or CORS block
-      }
-    }
-    if (!res) throw lastError instanceof Error ? lastError : new Error("Binance unreachable");
-    if (!res.ok) throw new Error(`Binance klines ${res.status}`);
+    const res = await restGet(
+      `klines?symbol=${symbol.toUpperCase()}&interval=${tf}&startTime=${from * 1000}&endTime=${to * 1000}&limit=1000`,
+      "klines",
+    );
     const rows = (await res.json()) as BinanceKline[];
     return rows.map((r) => ({
       time: Math.floor(r[0] / 1000),
@@ -204,6 +252,31 @@ export class BinanceProvider implements CandleProvider {
         close: parseFloat(k.c),
         volume: parseFloat(k.v),
       });
+    });
+  }
+
+  /** 24h stats for many pairs in one request. Pairs Binance doesn't list are skipped. */
+  async getTickers(symbols: string[]): Promise<Ticker[]> {
+    const out: Ticker[] = [];
+    // One bad symbol fails the whole batch request, so fetch individually on a 400.
+    try {
+      const res = await restGet(`ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(symbols))}`, "ticker");
+      const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; quoteVolume: string }[];
+      for (const r of rows) out.push(toTicker(r.symbol, r.lastPrice, r.openPrice, r.highPrice, r.lowPrice, r.quoteVolume));
+      return out;
+    } catch (e) {
+      if (!(e instanceof Error && /ticker 400/.test(e.message)) || symbols.length === 1) throw e;
+    }
+    const each = await Promise.allSettled(symbols.map((s) => this.getTickers([s])));
+    for (const r of each) if (r.status === "fulfilled") out.push(...r.value);
+    return out;
+  }
+
+  /** Live 24h stats, about once a second. */
+  subscribeTicker(symbol: string, cb: (t: Ticker) => void): Unsubscribe {
+    return this.socket.subscribe(`${symbol.toLowerCase()}@miniTicker`, (data) => {
+      const m = data as MiniTickerEvent;
+      cb(toTicker(m.s, m.c, m.o, m.h, m.l, m.q));
     });
   }
 

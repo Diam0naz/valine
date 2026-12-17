@@ -2,7 +2,7 @@
 
 // Ported from attention-fi app/trading_terminal/src/lib/chart/feed.ts; adds `error` for missing markets.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 import { TIMEFRAME_SECONDS, type Candle, type CandleProvider, type Timeframe } from "./types";
 
 export type FeedEvent = "history" | "live";
@@ -27,6 +27,8 @@ export class CandleFeed {
   private listeners = new Set<FeedListener>();
   private unsubLive: (() => void) | null = null;
   private disposed = false;
+  /** bumped by every start(), so a load from an earlier start can tell it is stale */
+  private generation = 0;
   private backfillInFlight = false;
 
   constructor(
@@ -49,18 +51,28 @@ export class CandleFeed {
     for (const cb of this.listeners) cb(event);
   }
 
+  /**
+   * Load history, then follow live bars. Safe to call again after dispose(): React runs
+   * effects twice in development (mount, cleanup, mount), and the second mount restarts here.
+   */
   async start() {
+    const generation = ++this.generation;
+    const stale = () => this.disposed || generation !== this.generation;
+    this.disposed = false;
+    this.unsubLive?.();
+    this.unsubLive = null;
+    this.error = null;
     this.loading = true;
     const now = Math.floor(Date.now() / 1000);
     const from = now - this.barSeconds * INITIAL_BARS;
     try {
       const candles = await this.provider.getCandles(this.symbol, this.timeframe, from, now);
-      if (this.disposed) return;
+      if (stale()) return;
       this.candles = candles;
       this.loading = false;
       this.emit("history");
     } catch (e) {
-      if (this.disposed) return;
+      if (stale()) return;
       this.loading = false;
       this.error = e instanceof Error ? e.message : String(e);
       this.emit("history");
@@ -104,10 +116,11 @@ export class CandleFeed {
     }
   }
 
+  /** Stop the live stream. Subscribers keep their own subscriptions and remove them on cleanup. */
   dispose() {
     this.disposed = true;
     this.unsubLive?.();
-    this.listeners.clear();
+    this.unsubLive = null;
   }
 }
 
@@ -120,12 +133,8 @@ export function useCandleFeed(
     () => new CandleFeed(provider, symbol, timeframe),
     [provider, symbol, timeframe],
   );
-  const started = useRef<CandleFeed | null>(null);
   useEffect(() => {
-    if (started.current !== feed) {
-      started.current = feed;
-      void feed.start();
-    }
+    void feed.start();
     return () => feed.dispose();
   }, [feed]);
   return feed;

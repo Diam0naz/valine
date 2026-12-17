@@ -1,6 +1,7 @@
 import "server-only";
 import { checkTrade, normalizeSettings } from "@valine/risk";
-import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, type JupiterOrder } from "./jupiter";
+import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, searchTokens, type JupiterOrder } from "./jupiter";
+import { assessMev, shouldCap } from "./jev/mev";
 import type { JournalDigest, OrderPreview, TokenRef, TradeContext } from "./order-types";
 
 const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -21,7 +22,20 @@ export function parseTradeContext(input: unknown): TradeContext {
     walletUsd: Number.isFinite(wallet) && wallet >= 0 ? wallet : null,
     taker: typeof src.taker === "string" && ADDRESS_RE.test(src.taker) ? src.taker : null,
     paper: src.paper !== false,
+    mevGuard: src.mevGuard !== false,
   };
+}
+
+const STABLES = new Set([USDC_MINT, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
+
+/** Token liquidity in USD from Jupiter, for the MEV check. Unknown is fine: the check skips it. */
+async function liquidityOf(mint: string): Promise<number | null> {
+  try {
+    const t = (await searchTokens(mint)).find((x) => x.mint === mint);
+    return t?.liquidityUsd ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------ token refs */
@@ -76,17 +90,43 @@ export async function quote(
   const check = checkTrade({ tradeUsd: usd, spentTodayUsd: trade.spentTodayUsd, walletUsd: trade.walletUsd }, trade.settings);
   if (!check.ok) return { ok: false, violations: check.violations.map((v) => v.message) };
 
-  const order = await getOrder({ inputMint: p.input.mint, outputMint: p.output.mint, amount: p.amountRaw, taker });
-  if (order.errorMessage || order.errorCode || (taker && !order.transaction)) {
+  const req = { inputMint: p.input.mint, outputMint: p.output.mint, amount: p.amountRaw, taker };
+  const traded = [p.input, p.output].find((t) => !STABLES.has(t.mint) && t.mint !== SOL_MINT) ?? p.output;
+  const [first, liquidityUsd] = await Promise.all([getOrder(req), liquidityOf(traded.mint)]);
+  let order = first;
+  const built = (o: JupiterOrder) => !(o.errorMessage || o.errorCode || (taker && !o.transaction));
+  if (!built(order)) {
     throw new Error(`Jupiter could not build this order: ${order.errorMessage ?? `code ${order.errorCode ?? "unknown"}`}`);
   }
+  const impactOf = (o: JupiterOrder) =>
+    typeof o.priceImpact === "number" ? o.priceImpact : o.priceImpactPct !== undefined ? Number(o.priceImpactPct) * 100 : NaN;
+  const hops = (order.routePlan ?? []).length || 1;
+  const mevIn = (o: JupiterOrder) => ({
+    usd,
+    priceImpactPct: Number.isFinite(impactOf(o)) ? impactOf(o) : null,
+    slippageBps: typeof o.slippageBps === "number" ? o.slippageBps : null,
+    liquidityUsd,
+    hops,
+  });
+  let mev = assessMev(mevIn(order));
+  let capped = false;
+  // Jev's guard: Jupiter's tolerance is looser than this quote needs, so ask again with the cap.
+  // A fixed slippage puts Jupiter in "manual" mode, which can narrow routing; keep the first order if
+  // the capped one can't be built or prices worse.
+  if (trade.mevGuard && shouldCap(mev)) {
+    try {
+      const tight = await getOrder({ ...req, slippageBps: mev.capBps });
+      if (built(tight) && Number(tight.outAmount) >= Number(order.outAmount) * 0.999) {
+        order = tight;
+        mev = assessMev(mevIn(order));
+        capped = true;
+      }
+    } catch {
+      /* keep Jupiter's own order */
+    }
+  }
 
-  const impact =
-    typeof order.priceImpact === "number"
-      ? order.priceImpact
-      : order.priceImpactPct !== undefined
-        ? Number(order.priceImpactPct) * 100
-        : NaN;
+  const impact = impactOf(order);
   const feeMint = order.feeMint ?? order.platformFee?.feeMint;
   const preview: OrderPreview = {
     input: p.input,
@@ -101,8 +141,11 @@ export async function quote(
     referralFeeBps: order.referralFeeBps ?? null,
     route: [...new Set((order.routePlan ?? []).map((r) => r.swapInfo?.label).filter((l): l is string => !!l))],
     router: order.router ?? null,
-    warnings: check.warnings.map((w) => w.message),
+    warnings: [...check.warnings.map((w) => w.message), ...(mev.risk === "high" ? [`Jev: high MEV risk (${mev.reasons[0]}).`] : [])],
     quotedAt: new Date().toISOString(),
+    slippageBps: typeof order.slippageBps === "number" ? order.slippageBps : null,
+    minOutAmount: order.otherAmountThreshold ? toUi(order.otherAmountThreshold, p.output.decimals) : null,
+    mev: { ...mev, capped },
   };
   return { ok: true, preview, order };
 }

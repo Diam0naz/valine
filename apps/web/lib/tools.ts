@@ -6,19 +6,32 @@ import { checkWatchLevel, reviewTrade } from "@valine/risk";
 import type { JournalDigest, OrderDraft, TradeContext, Watch, WatchOrder } from "./order-types";
 import { quote, sizeOrder, type ProposeArgs } from "./orders";
 import { NoMarketError, binancePair, fetchCandles } from "./candles";
-import { analyzeCandles, STUDY_TYPES, studyLabel } from "./chart/analysis";
+import { NoPoolError, onchainCandles } from "./onchain";
+import { analyzeCandles, roundPrice, STUDY_TYPES, studyLabel } from "./chart/analysis";
+import { LEVEL_KINDS } from "./chart/actions";
+import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
+import { getFeed, type FeedToken } from "./feed";
+import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./jev/plans";
+import { getYieldBook } from "./yield/kamino";
+import { OVERLAY_KINDS, YIELD_RAILS, overlaysFor, safeLtv, usMarketOpen, type OverlayKind, type OverlayRequest, type YieldAsset, type YieldBook } from "./yield/model";
 import {
-  LEVEL_KINDS,
-  MAX_LEVELS,
-  MAX_STUDIES,
-  parseLevels,
+  ACTIVITY_TABS,
+  AGENT_TOOLS,
+  LAYOUTS,
+  parseAgentDrawing,
+  parseLayout,
+  parseMint,
+  parsePane,
   parseStudies,
   parseSymbol,
   parseTimeframe,
-  type ChartAction,
-  type ChartView,
-} from "./chart/actions";
-import { TIMEFRAMES } from "./chart/types";
+  type AgentDrawing,
+  type PaneView,
+  type Source,
+  type TerminalAction,
+  type TerminalView,
+  type WindowId,
+} from "./terminal/model";
 
 /** One message of the conversation, as the browser sends it. */
 export type ChatTurn = { role: "user" | "assistant"; content: string };
@@ -65,16 +78,43 @@ Reviewing trades:
 - "How are my trades doing?" / "review my trades" -> review_trades. Report each trade's P&L since entry
   and whether its thesis held or was invalidated, then a one-line summary. Be honest about losers.
 
-The live chart:
-- The app shows a live candle chart beside this chat; each message tells you its pair and timeframe
-  (the chart's symbol is a Binance pair against USDT). "This chart", "the chart" or "here" means it.
-- For technical analysis, call analyze_chart (defaults to the chart on screen). It returns trend, EMAs,
-  RSI, MACD, ATR, Bollinger position, volume and support/resistance levels computed from the candles.
-  Base your read on those numbers, not on guesses.
-- Then call update_chart to show your work: draw the key levels (support, resistance, targets,
-  invalidation) with short labels, and add the indicators you used (e.g. EMA 20/50, RSI). Use clear:
-  true when starting a fresh analysis. update_chart can also switch the pair or timeframe when asked.
-- Tie the read to action when it fits: offer a watch at a level (create_watch) or an order card.
+The terminal (you can see and drive all of it):
+- Each message starts with a [Terminal: ...] line: the chart grid layout, each pane's token, timeframe,
+  indicators and drawing count, the watchlist, and Jev's recent pulse events. "This chart" or "here" means
+  the active pane.
+- For technical analysis call analyze_chart (defaults to the active pane; works on-chain for tokens Binance
+  doesn't list). Base your read on its numbers, not on guesses.
+- Then show your work with update_chart: draw levels (hline, coloured by kind), trendlines and rays anchored
+  on the swing highs/lows it returned, rect zones, fib retracements and short text notes, and add the
+  indicators you used. Your drawings are amber with an AI tag; the user's are theirs. clear: true removes only
+  your earlier work. Erase the user's drawings (erase_drawings author 'you') only when they ask.
+- set_layout arranges up to four charts for monitoring (e.g. "watch SOL, JUP and BONK" -> layout 4).
+  manage_watchlist, show_panel and get_feed (the curated feed) cover the rest of the desk.
+
+Jev (the fast layer):
+- Jev is the always-on System 1 beside you: it reads every visible pane on each tick and logs crosses of
+  drawings, zone entries, volume spikes, RSI extremes, breakouts and impulse candles to the Pulse, with a
+  one-line take from a fast model. You are the slower System 2: explain, plan, and arm Jev.
+- arm_plan gives Jev a trigger (a drawing crossing, or a signal) and optionally an order to prepare. When
+  it fires, the user gets an alert and an order card to confirm and sign; nothing executes on its own. For
+  "buy if it breaks this trendline", draw the line (or use the user's drawing id), then arm_plan on it.
+- When the user asks "what just happened" or about an alert, read the pulse events in the terminal line.
+
+Yield on stock tokens (get_yield, plan_overlay):
+- For "what can my stocks earn", "yield on SPYx", call get_yield and quote its live numbers with the time.
+  Walk the ladder from lowest risk up and be blunt: lending stock tokens pays little (few borrowers); the
+  borrow-USDC carry loses money whenever USDC borrow APY is above its supply APY (say so with both rates);
+  options rungs have no verified Solana venue, so there is no premium to quote. Never invent a yield.
+- Every overlay you describe states its yield, what the user gives up, the worst case (with the liquidation
+  price for a borrow) and what would prove it wrong. No new borrowing while the US market is closed.
+- plan_overlay shows the ladder as a card the user can simulate in paper. Overlays are paper only here:
+  nothing is deposited or borrowed on-chain. Mention that xStocks aren't offered to US, UK, Canadian or
+  Australian residents.
+
+MEV:
+- propose_order returns Jev's MEV check (risk, slippage, whether Jev tightened it, dollars exposed). For
+  medium or high risk, say so in one line and suggest splitting or a smaller size; it's a guard, not a
+  guarantee. After a live fill Jev compares what landed with the quote and flags a shortfall in the Pulse.
 
 Every market view or trade idea you give must end with a line starting "What would prove this wrong:"
 that names a concrete level, event or condition that would invalidate it. Skip that line for answers
@@ -93,10 +133,14 @@ export interface ToolContext {
   watches: Watch[];
   /** The user's recent filled trades, from the browser's journal. */
   journal: JournalDigest[];
-  /** The chart on screen, if the browser sent it. */
-  chart: ChartView | null;
-  /** Changes for the browser to apply to the chart, in order. */
-  chartActions: ChartAction[];
+  /** The terminal on screen (layout, panes, drawings), if the browser sent it. Kept in step with `actions`. */
+  terminal: TerminalView | null;
+  /** Changes for the browser to apply to the terminal, in order. */
+  actions: TerminalAction[];
+  /** Jev plans armed this turn; the browser stores and runs them. */
+  plans: Plan[];
+  /** Yield overlay ladders to show this turn, as cards the user can simulate in paper. */
+  overlays: OverlayRequest[];
 }
 
 /**
@@ -206,6 +250,17 @@ export const proposeOrderTool: ChatTool = {
       priceImpactPct: draft.priceImpactPct,
       route: draft.route,
       warnings: draft.warnings,
+      ...(draft.mev && {
+        mev: {
+          risk: draft.mev.risk,
+          slippageBps: draft.slippageBps,
+          cappedByJev: draft.mev.capped,
+          exposureUsd: Number(draft.mev.exposureUsd.toFixed(2)),
+          split: draft.mev.split,
+          reasons: draft.mev.reasons,
+        },
+      }),
+      ...(draft.minOutAmount !== undefined && { worstCaseReceive: `${draft.minOutAmount} ${draft.output.symbol}` }),
       note: "Shown as a card. Nothing executes until the user presses Confirm.",
     };
   },
@@ -352,112 +407,552 @@ export const reviewTradesTool: ChatTool = {
   },
 };
 
+/* ------------------------------------------------------- the terminal */
+
+const paneOf = (args: Record<string, unknown>, ctx: ToolContext) =>
+  parsePane(args.pane) ?? ctx.terminal?.activePane ?? 0;
+const viewOf = (pane: number, ctx: ToolContext) => ctx.terminal?.panes.find((p) => p.pane === pane);
+
+/** Keep the snapshot in step with the actions so later tool calls in the same turn see them. */
+function showOnPane(ctx: ToolContext, pane: number, symbol: string, timeframe: Timeframe, mint?: string, source: Source = "binance") {
+  if (!ctx.terminal) return;
+  const cur = viewOf(pane, ctx);
+  const next: PaneView = {
+    pane,
+    symbol,
+    ...(mint ? { mint } : {}),
+    source,
+    timeframe,
+    indicators: cur?.symbol === symbol ? cur.indicators : [],
+    drawings: cur?.symbol === symbol ? cur.drawings : [],
+  };
+  ctx.terminal = { ...ctx.terminal, panes: [...ctx.terminal.panes.filter((p) => p.pane !== pane), next].sort((a, b) => a.pane - b.pane) };
+}
+
+/** Recent swing highs and lows with their times, so the agent can anchor trendlines and zones. */
+function swings(candles: Candle[], k = 3, keep = 4) {
+  const highs: { time: number; price: number }[] = [];
+  const lows: { time: number; price: number }[] = [];
+  const recent = candles.slice(-150);
+  for (let i = k; i < recent.length - k; i++) {
+    const c = recent[i]!;
+    let hi = true;
+    let lo = true;
+    for (let j = i - k; j <= i + k; j++) {
+      if (j === i) continue;
+      if (recent[j]!.high >= c.high) hi = false;
+      if (recent[j]!.low <= c.low) lo = false;
+    }
+    if (hi) highs.push({ time: c.time, price: roundPrice(c.high) });
+    if (lo) lows.push({ time: c.time, price: roundPrice(c.low) });
+  }
+  return { swingHighs: highs.slice(-keep), swingLows: lows.slice(-keep) };
+}
+
+/** Candles from Binance, or on-chain (GeckoTerminal) for tokens Binance doesn't list. */
+async function loadCandles(symbol: string, timeframe: Timeframe, mint: string | undefined, source: Source | undefined) {
+  let binanceError: unknown = null;
+  if (source !== "onchain") {
+    try {
+      return { candles: await fetchCandles(binancePair(symbol), timeframe, 300), source: "binance" as const, market: `${binancePair(symbol)} on Binance` };
+    } catch (e) {
+      // No market, or Binance unreachable from this server: either way the token's pool can stand in.
+      if (!(e instanceof NoMarketError)) binanceError = e;
+    }
+  }
+  const resolved = mint ?? (await resolveToken(symbol))?.token.mint;
+  if (!resolved) throw new Error(`No Solana token found for "${symbol}".`);
+  try {
+    return { candles: await onchainCandles(resolved, timeframe, 300), source: "onchain" as const, mint: resolved, market: `${symbol}'s deepest on-chain pool (GeckoTerminal)` };
+  } catch (e) {
+    if (e instanceof NoPoolError) throw new Error(`${symbol} has no Binance market and no on-chain pool with candles.`);
+    throw binanceError instanceof Error ? new Error(`Binance failed (${binanceError.message}) and on-chain candles too (${e instanceof Error ? e.message : e}).`) : e;
+  }
+}
+
 export const analyzeChartTool: ChatTool = {
   name: "analyze_chart",
   description:
-    "Technical analysis from live Binance candles (pair = SYMBOL/USDT): trend (EMA 20/50/200), RSI 14, MACD " +
-    "histogram, ATR 14, Bollinger %B, volume vs average, range, and up to 3 support and 3 resistance levels " +
-    "(clustered swing lows/highs, with touch counts). Defaults to the chart the user is looking at; another " +
-    "symbol or timeframe also switches the chart to it.",
+    "Technical analysis of a chart pane from live candles (Binance, or the token's on-chain pool when Binance doesn't " +
+    "list it): trend (EMA 20/50/200), RSI 14, MACD histogram, ATR 14, Bollinger %B, volume vs average, up to 3 support " +
+    "and 3 resistance levels, and the latest swing highs/lows with unix times (anchor trendlines on these). Defaults to " +
+    "the active pane; another symbol also shows it on that pane.",
   parameters: {
     type: "object",
     properties: {
-      symbol: { type: "string", description: "Base token symbol, e.g. SOL, JUP. Omit for the chart on screen." },
-      timeframe: { type: "string", enum: [...TIMEFRAMES], description: "Candle size. Omit for the chart on screen." },
+      pane: { type: "number", description: "Pane index (0-3). Omit for the active pane." },
+      symbol: { type: "string", description: "Token symbol, e.g. SOL, JUP. Omit for what the pane shows." },
+      mint: { type: "string", description: "Mint address, for tokens without a Binance market." },
+      timeframe: { type: "string", enum: [...TIMEFRAMES], description: "Candle size. Omit for the pane's." },
     },
     additionalProperties: false,
   },
   run: async (args, ctx) => {
-    const symbol = parseSymbol(args.symbol) ?? ctx.chart?.symbol ?? "SOL";
-    const timeframe = parseTimeframe(args.timeframe) ?? ctx.chart?.timeframe ?? "1h";
-    const pair = binancePair(symbol);
-    let candles;
-    try {
-      candles = await fetchCandles(pair, timeframe, 300);
-    } catch (e) {
-      if (e instanceof NoMarketError) {
-        return { error: `${symbol} has no Binance USDT market, so there are no candles to analyse. get_token_info can still quote it.` };
-      }
-      throw e;
-    }
-    if (symbol !== ctx.chart?.symbol || timeframe !== ctx.chart?.timeframe) {
-      ctx.chartActions.push({ symbol, timeframe });
-      ctx.chart = { symbol, timeframe };
+    const pane = paneOf(args, ctx);
+    const view = viewOf(pane, ctx);
+    const symbol = parseSymbol(args.symbol) ?? view?.symbol ?? "SOL";
+    const same = symbol === view?.symbol;
+    const timeframe = parseTimeframe(args.timeframe) ?? view?.timeframe ?? "1h";
+    const mint = parseMint(args.mint) ?? (same ? view?.mint : undefined);
+    const loaded = await loadCandles(symbol, timeframe, mint, same ? view?.source : undefined);
+    if (!same || timeframe !== view?.timeframe || loaded.source !== view?.source) {
+      ctx.actions.push({ type: "pane", pane, symbol, timeframe, source: loaded.source, ...(loaded.mint && { mint: loaded.mint }) });
+      showOnPane(ctx, pane, symbol, timeframe, loaded.mint ?? mint, loaded.source);
     }
     ctx.focus = symbol;
-    const a = analyzeCandles(candles);
+    const a = analyzeCandles(loaded.candles);
     return {
-      pair,
+      pane,
+      market: loaded.market,
       timeframe,
       ...a,
+      ...swings(loaded.candles),
       from: new Date(a.from * 1000).toISOString(),
       to: new Date(a.to * 1000).toISOString(),
-      note: "Computed from closed and live candles. Levels are clustered swing highs/lows; more touches = stronger.",
+      note: "Times are unix seconds. Levels are clustered swing highs/lows; more touches = stronger.",
     };
   },
+};
+
+const drawingItem = {
+  type: "object",
+  properties: {
+    tool: { type: "string", enum: [...AGENT_TOOLS] },
+    points: {
+      type: "array",
+      description: "Anchor points { time (unix seconds), price }: 2 for trendline/ray/rect/fib, 1 for text.",
+      items: { type: "object", properties: { time: { type: "number" }, price: { type: "number" } }, required: ["time", "price"] },
+    },
+    price: { type: "number", description: "hline only: the level." },
+    time: { type: "number", description: "vline only: unix seconds." },
+    kind: { type: "string", enum: [...LEVEL_KINDS], description: "Colours the drawing by meaning." },
+    text: { type: "string", description: "Short label, e.g. 'S1 3 touches', 'Breakout retest'." },
+  },
+  required: ["tool"],
 };
 
 export const updateChartTool: ChatTool = {
   name: "update_chart",
   description:
-    "Change the live chart beside the chat: switch pair or timeframe, draw labelled horizontal levels, and add " +
-    `indicators (${STUDY_TYPES.join(", ")}). Use clear: true to remove your earlier drawings and indicators first.`,
+    "Change one chart pane: show another token or timeframe, draw (hline levels, trendlines, rays, rect zones, fib " +
+    `retracements, vlines, text notes; shown in amber with an AI tag), add or remove indicators (${STUDY_TYPES.join(", ")}). ` +
+    "clear: true removes your earlier drawings and the pane's indicators first; it never touches the user's drawings.",
   parameters: {
     type: "object",
     properties: {
-      symbol: { type: "string", description: "Base token symbol to show, e.g. JUP." },
+      pane: { type: "number", description: "Pane index (0-3). Omit for the active pane." },
+      symbol: { type: "string", description: "Token symbol to show, e.g. JUP." },
+      mint: { type: "string", description: "Mint address, for tokens without a Binance market." },
       timeframe: { type: "string", enum: [...TIMEFRAMES] },
-      clear: { type: "boolean", description: "Remove your earlier levels and indicators first." },
+      clear: { type: "boolean" },
       levels: {
         type: "array",
-        description: `Up to ${MAX_LEVELS} horizontal levels.`,
+        description: "Shortcut for horizontal levels.",
         items: {
           type: "object",
-          properties: {
-            price: { type: "number" },
-            kind: { type: "string", enum: [...LEVEL_KINDS] },
-            label: { type: "string", description: "Short label, e.g. 'S1 3 touches' or 'Target'." },
-          },
+          properties: { price: { type: "number" }, kind: { type: "string", enum: [...LEVEL_KINDS] }, label: { type: "string" } },
           required: ["price", "kind"],
         },
       },
+      drawings: { type: "array", description: "Up to 12 drawings.", items: drawingItem },
       indicators: {
         type: "array",
-        description: `Up to ${MAX_STUDIES} indicators.`,
-        items: {
-          type: "object",
-          properties: {
-            type: { type: "string", enum: [...STUDY_TYPES] },
-            period: { type: "number", description: "Optional period (EMA/SMA/Bollinger/RSI)." },
-          },
-          required: ["type"],
-        },
+        items: { type: "object", properties: { type: { type: "string", enum: [...STUDY_TYPES] }, period: { type: "number" } }, required: ["type"] },
       },
+      remove_indicators: { type: "array", description: "Indicator labels to remove, as listed for the pane (e.g. 'EMA 20').", items: { type: "string" } },
     },
     additionalProperties: false,
   },
   run: async (args, ctx) => {
-    const action: ChartAction = {};
+    const pane = paneOf(args, ctx);
+    const view = viewOf(pane, ctx);
     const symbol = parseSymbol(args.symbol);
+    const mint = parseMint(args.mint);
     const timeframe = parseTimeframe(args.timeframe);
-    if (symbol) action.symbol = symbol;
-    if (timeframe) action.timeframe = timeframe;
-    if (args.clear === true) action.clear = true;
-    const levels = parseLevels(args.levels);
     const studies = parseStudies(args.indicators);
-    if (levels.length) action.levels = levels;
-    if (studies.length) action.studies = studies;
-    if (Object.keys(action).length === 0) return { error: "Nothing to change." };
-    ctx.chartActions.push(action);
-    if (symbol || timeframe) {
-      ctx.chart = { symbol: symbol ?? ctx.chart?.symbol ?? "SOL", timeframe: timeframe ?? ctx.chart?.timeframe ?? "1h" };
+    const removeStudies = Array.isArray(args.remove_indicators)
+      ? args.remove_indicators.filter((s): s is string => typeof s === "string").slice(0, 8)
+      : [];
+    const drawings: AgentDrawing[] = [];
+    const refused: string[] = [];
+    const levels = Array.isArray(args.levels) ? args.levels.slice(0, 12) : [];
+    for (const l of levels) {
+      const o = (l ?? {}) as Record<string, unknown>;
+      const d = parseAgentDrawing({ tool: "hline", price: o.price, kind: o.kind, text: o.label ?? o.kind });
+      if ("error" in d) refused.push(d.error);
+      else drawings.push(d);
+    }
+    for (const raw of Array.isArray(args.drawings) ? args.drawings.slice(0, 12) : []) {
+      const d = parseAgentDrawing(raw);
+      if ("error" in d) refused.push(d.error);
+      else drawings.push(d);
+    }
+    const changesPane = !!(symbol || mint || timeframe || args.clear === true || studies.length || removeStudies.length);
+    if (!changesPane && !drawings.length) return { error: refused.length ? refused.join(" ") : "Nothing to change." };
+    if (changesPane) {
+      ctx.actions.push({
+        type: "pane",
+        pane,
+        ...(symbol && { symbol }),
+        ...(mint && { mint, source: "onchain" as const }),
+        ...(timeframe && { timeframe }),
+        ...(args.clear === true && { clear: true }),
+        ...(studies.length && { studies }),
+        ...(removeStudies.length && { removeStudies }),
+      });
+      if (symbol || timeframe) {
+        showOnPane(ctx, pane, symbol ?? view?.symbol ?? "SOL", timeframe ?? view?.timeframe ?? "1h", mint, mint ? "onchain" : view?.source);
+      }
       if (symbol) ctx.focus = symbol;
     }
+    if (drawings.length) ctx.actions.push({ type: "draw", pane, drawings });
     return {
       applied: true,
-      chart: ctx.chart,
-      drew: levels.map((l) => `${l.kind} ${l.price} (${l.label})`),
-      indicators: studies.map(studyLabel),
+      pane,
+      showing: viewOf(pane, ctx) ? `${viewOf(pane, ctx)!.symbol} ${viewOf(pane, ctx)!.timeframe}` : undefined,
+      drew: drawings.map((d) => ({ id: d.id, tool: d.tool, ...(d.text ? { text: d.text } : {}) })),
+      ...(studies.length && { indicators: studies.map(studyLabel) }),
+      ...(refused.length && { refused }),
+      note: "Drawing ids can be erased with erase_drawings or used as plan triggers with arm_plan.",
+    };
+  },
+};
+
+export const eraseDrawingsTool: ChatTool = {
+  name: "erase_drawings",
+  description:
+    "Erase drawings on a pane's token: specific ids, or everything by an author ('agent' = yours, 'you' = the user's, " +
+    "'all'). Only erase the user's drawings when they ask you to.",
+  parameters: {
+    type: "object",
+    properties: {
+      pane: { type: "number" },
+      ids: { type: "array", items: { type: "string" } },
+      author: { type: "string", enum: ["agent", "you", "all"] },
+    },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const pane = paneOf(args, ctx);
+    const ids = Array.isArray(args.ids) ? args.ids.filter((s): s is string => typeof s === "string").slice(0, 60) : [];
+    const author = args.author === "agent" || args.author === "you" || args.author === "all" ? args.author : undefined;
+    if (!ids.length && !author) return { error: "Give ids or an author." };
+    ctx.actions.push({ type: "erase", pane, ...(ids.length ? { ids } : { author }) });
+    return { erased: ids.length ? ids : `${author} drawings`, pane, note: "The user can undo with Ctrl+Z." };
+  },
+};
+
+export const setLayoutTool: ChatTool = {
+  name: "set_layout",
+  description:
+    "Arrange the chart grid for monitoring: layout '1' (one chart), '2h' (side by side), '2v' (stacked) or '4' (2x2), " +
+    "and which token and timeframe each pane shows. Jev watches every visible pane for level crosses, volume spikes, " +
+    "RSI extremes and breakouts.",
+  parameters: {
+    type: "object",
+    properties: {
+      layout: { type: "string", enum: [...LAYOUTS] },
+      panes: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            pane: { type: "number" },
+            symbol: { type: "string" },
+            mint: { type: "string" },
+            timeframe: { type: "string", enum: [...TIMEFRAMES] },
+          },
+          required: ["pane", "symbol"],
+        },
+      },
+      activePane: { type: "number" },
+    },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const layout = parseLayout(args.layout);
+    const panes: { pane: number; symbol: string; mint?: string; timeframe?: Timeframe }[] = [];
+    for (const raw of Array.isArray(args.panes) ? args.panes.slice(0, 4) : []) {
+      const o = (raw ?? {}) as Record<string, unknown>;
+      const pane = parsePane(o.pane);
+      const symbol = parseSymbol(o.symbol);
+      if (pane === undefined || !symbol) continue;
+      const mint = parseMint(o.mint);
+      const timeframe = parseTimeframe(o.timeframe);
+      panes.push({ pane, symbol, ...(mint && { mint }), ...(timeframe && { timeframe }) });
+      showOnPane(ctx, pane, symbol, timeframe ?? viewOf(pane, ctx)?.timeframe ?? "1h", mint, "binance");
+    }
+    const activePane = parsePane(args.activePane);
+    if (!layout && !panes.length && activePane === undefined) return { error: "Nothing to change." };
+    ctx.actions.push({ type: "layout", ...(layout && { layout }), ...(panes.length && { panes }), ...(activePane !== undefined && { activePane }) });
+    if (ctx.terminal && layout) ctx.terminal = { ...ctx.terminal, layout };
+    return { applied: true, layout: layout ?? ctx.terminal?.layout, panes: ctx.terminal?.panes.map((p) => `${p.pane}: ${p.symbol} ${p.timeframe}`) };
+  },
+};
+
+export const manageWatchlistTool: ChatTool = {
+  name: "manage_watchlist",
+  description: "Add or remove token symbols on the user's watchlist (live prices and sparklines in the left window).",
+  parameters: {
+    type: "object",
+    properties: { add: { type: "array", items: { type: "string" } }, remove: { type: "array", items: { type: "string" } } },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const list = (v: unknown) => (Array.isArray(v) ? v.map(parseSymbol).filter((s): s is string => !!s).slice(0, 20) : []);
+    const add = list(args.add);
+    const remove = list(args.remove);
+    if (!add.length && !remove.length) return { error: "Nothing to change." };
+    ctx.actions.push({ type: "watchlist", add, remove });
+    return { added: add, removed: remove };
+  },
+};
+
+export const showPanelTool: ChatTool = {
+  name: "show_panel",
+  description:
+    "Open or close the terminal's windows (left = Feed/Watchlist, activity = Pulse/Watchers/Journal, chat) and switch " +
+    "their tabs, e.g. to show the user the curated feed or Jev's pulse.",
+  parameters: {
+    type: "object",
+    properties: {
+      left: { type: "boolean" },
+      activity: { type: "boolean" },
+      leftTab: { type: "string", enum: ["feed", "watchlist"] },
+      activityTab: { type: "string", enum: [...ACTIVITY_TABS] },
+    },
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    const open: Partial<Record<WindowId, boolean>> = {};
+    if (typeof args.left === "boolean") open.left = args.left;
+    if (typeof args.activity === "boolean") open.activity = args.activity;
+    const leftTab = args.leftTab === "feed" || args.leftTab === "watchlist" ? args.leftTab : undefined;
+    const activityTab = ACTIVITY_TABS.find((t) => t === args.activityTab);
+    if (leftTab) open.left = true;
+    if (activityTab) open.activity = true;
+    if (!Object.keys(open).length) return { error: "Nothing to change." };
+    ctx.actions.push({ type: "view", open, ...(leftTab && { leftTab }), ...(activityTab && { activityTab }) });
+    return { applied: true };
+  },
+};
+
+export const getFeedTool: ChatTool = {
+  name: "get_feed",
+  description:
+    "The curated feed: Solana tokens passing a quality gate (verified or high organic score, $150k+ liquidity, $1M+ " +
+    "market cap), on shelves 'Moving now', 'Where the money is', 'Organic flow' and 'New and verified', each with a " +
+    "one-line reason and risk flags, plus Jev's top pick. Use it for 'what's moving', 'brief me', 'find me something'.",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+  run: async () => {
+    const feed = await getFeed();
+    const slim = (t: FeedToken) => ({
+      symbol: t.symbol,
+      mint: t.mint,
+      price: t.price,
+      change1h: t.change1h,
+      change24h: t.change24h,
+      volume24h: t.volume24h,
+      liquidity: t.liquidity,
+      mcap: t.mcap,
+      verified: t.verified,
+      reason: t.reason,
+      flags: t.flags,
+    });
+    return {
+      at: feed.at,
+      pick: feed.pick ? slim(feed.pick) : null,
+      shelves: feed.shelves.map((s) => ({ title: s.title, tokens: s.tokens.slice(0, 6).map(slim) })),
+    };
+  },
+};
+
+export const armPlanTool: ChatTool = {
+  name: "arm_plan",
+  description:
+    "Arm a Jev plan: when a chart event happens, alert the user and (optionally) prepare an order card. The trigger is " +
+    "either a drawing crossing (drawingId of a drawing on that token, yours or the user's; direction up/down) or a " +
+    `detector signal (${SIGNAL_KINDS.join(", ")}; direction optional). Jev checks every tick of every visible pane. ` +
+    "It never trades: the order is a preview the user confirms and signs. The token must be on a visible pane to be watched.",
+  parameters: {
+    type: "object",
+    properties: {
+      symbol: { type: "string", description: "Token symbol as on the chart." },
+      drawingId: { type: "string" },
+      signal: { type: "string", enum: [...SIGNAL_KINDS] },
+      direction: { type: "string", enum: ["up", "down"] },
+      note: { type: "string", description: "Why: shown with the alert." },
+      order: {
+        type: "object",
+        properties: {
+          side: { type: "string", enum: ["buy", "sell"] },
+          amountUsd: { type: "number" },
+          amountTokens: { type: "number" },
+          quote: { type: "string", enum: ["USDC", "SOL"] },
+          thesis: { type: "string" },
+          invalidation: { type: "string" },
+          invalidationPrice: { type: "number" },
+        },
+        required: ["side", "thesis", "invalidation"],
+      },
+    },
+    required: ["symbol"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    if (ctx.plans.length >= 5) return { error: "Too many plans in one message." };
+    const plan = parsePlan(args, "agent");
+    if ("error" in plan) return plan;
+    const pane = ctx.terminal?.panes.find((p) => p.symbol === plan.symbol);
+    if (plan.trigger.kind === "drawing") {
+      const id = plan.trigger.drawingId;
+      const known = pane?.drawings.some((d) => d.id === id) || ctx.actions.some((a) => a.type === "draw" && a.drawings.some((d) => d.id === id));
+      if (!known) return { error: `No drawing ${id} on ${plan.symbol}. Draw it first with update_chart, or use an id from the terminal snapshot.` };
+    }
+    if (plan.order?.amountUsd && plan.order.amountUsd > ctx.trade.settings.maxTradeUsd) {
+      return { refused: true, reason: `$${plan.order.amountUsd} is over the user's max trade size of $${ctx.trade.settings.maxTradeUsd}.` };
+    }
+    if (pane?.mint) plan.mint = pane.mint;
+    ctx.plans.push(plan);
+    return {
+      armed: describePlan(plan),
+      watched: !!pane,
+      note: pane
+        ? "Jev watches it while the app is open. When it fires, the user gets an alert and, with an order, a card to confirm and sign."
+        : `${plan.symbol} isn't on a visible pane, so Jev can't see it yet: put it on one with set_layout or update_chart.`,
+    };
+  },
+};
+
+
+function findYieldAsset(book: YieldBook, token: string): YieldAsset | undefined {
+  const t = token.trim().toUpperCase();
+  return book.assets.find((a) => a.mint === token.trim() || a.symbol.toUpperCase() === t || a.symbol.toUpperCase() === `${t}X`);
+}
+
+const pct2 = (x: number | null | undefined) => (x === null || x === undefined ? null : Number((x * 100).toFixed(3)));
+
+export const getYieldTool: ChatTool = {
+  name: "get_yield",
+  description:
+    "Live yield rates for tokenized US stocks (xStocks) on Kamino's xStocks market: USDC supply/borrow APY, each stock's " +
+    "lend APY, its USDC max/liquidation LTV and Jev's safe LTV, and whether the US market is open. With a symbol (e.g. " +
+    "SPYx or SPY) and amountUsd, also the overlay ladder for that position: lend, covered call, cash-secured put, " +
+    "borrow-USDC carry, each with yield, what you give up, worst case, what would prove it wrong, and why it's blocked.",
+  parameters: {
+    type: "object",
+    properties: {
+      symbol: { type: "string", description: "Stock token symbol or mint, e.g. SPYx, NVDAx, TSLA." },
+      amountUsd: { type: "number", description: "Position size in USD for the ladder. Default 1000." },
+      ltv: { type: "number", description: "Borrow LTV for the carry rung (decimal). Default: Jev's safe LTV." },
+    },
+    additionalProperties: false,
+  },
+  run: async (args) => {
+    const book = await getYieldBook();
+    const now = new Date();
+    const head = {
+      venue: `${book.venue} ${book.marketName}`,
+      at: book.at,
+      usMarketOpen: usMarketOpen(now),
+      usdc: book.usdc && {
+        supplyApyPct: pct2(book.usdc.supplyApy),
+        borrowApyPct: pct2(book.usdc.borrowApy),
+        carryPct: pct2(book.usdc.supplyApy - book.usdc.borrowApy),
+      },
+      eligibility: "xStocks are not offered to US persons or residents of the UK, Canada, Australia or sanctioned countries.",
+      optionsVenue: "none verified on Solana for xStocks",
+    };
+    const symbol = typeof args.symbol === "string" ? args.symbol : "";
+    if (!symbol) {
+      return {
+        ...head,
+        assets: book.assets.slice(0, 20).map((a) => ({
+          symbol: a.symbol,
+          price: book.prices[a.mint] ?? null,
+          lendApyPct: pct2(a.supplyApy),
+          usdcMaxLtv: a.usdcMaxLtv,
+          usdcLiquidationLtv: a.usdcLiquidationLtv,
+          safeLtv: safeLtv(a),
+          suppliedUsd: Math.round(a.supplyUsd),
+        })),
+      };
+    }
+    const asset = findYieldAsset(book, symbol);
+    if (!asset) return { ...head, error: `${symbol} isn't in the ${book.marketName}. Listed: ${book.assets.map((a) => a.symbol).join(", ")}` };
+    const price = book.prices[asset.mint];
+    if (!price) return { ...head, error: `No live price for ${asset.symbol} right now.` };
+    const amountUsd = positive(args.amountUsd) ?? 1000;
+    const ladder = overlaysFor(asset, book, amountUsd, price, { now, ltv: positive(args.ltv) ?? undefined });
+    return {
+      ...head,
+      asset: {
+        symbol: asset.symbol,
+        mint: asset.mint,
+        price,
+        lendApyPct: pct2(asset.supplyApy),
+        usdcMaxLtv: asset.usdcMaxLtv,
+        usdcLiquidationLtv: asset.usdcLiquidationLtv,
+        safeLtv: safeLtv(asset),
+      },
+      amountUsd,
+      ladder: ladder.map((o) => ({
+        rung: o.rung,
+        kind: o.kind,
+        title: o.title,
+        available: o.available,
+        blocked: o.blocked,
+        apyPct: pct2(o.apy),
+        incomeUsdYear: o.incomeUsdYear === null ? null : Number(o.incomeUsdYear.toFixed(2)),
+        giveUp: o.giveUp,
+        worstCase: o.worstCase,
+        wrongIf: o.wrongIf,
+        ...(o.liquidationPrice && { ltv: o.ltv, borrowUsd: o.borrowUsd, liquidationPrice: Number(o.liquidationPrice.toFixed(2)) }),
+      })),
+    };
+  },
+};
+
+export const planOverlayTool: ChatTool = {
+  name: "plan_overlay",
+  description:
+    "Show the user an overlay card for a stock-token position: the full ladder with live numbers, an LTV slider for the " +
+    "borrow rung, and a button to simulate an available rung in paper mode. Nothing is signed or deposited; live " +
+    "overlays are not built. Use after get_yield when the user wants to see or try an overlay.",
+  parameters: {
+    type: "object",
+    properties: {
+      token: { type: "string", description: "Stock token symbol or mint, e.g. SPYx." },
+      amountUsd: { type: "number", description: "Position size in USD." },
+      kind: { type: "string", enum: [...OVERLAY_KINDS], description: "The rung to highlight." },
+      ltv: { type: "number", description: "Borrow LTV (decimal) for the carry rung." },
+    },
+    required: ["token", "amountUsd"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    if (ctx.overlays.length >= 3) return { error: "Too many overlay cards in one message." };
+    const book = await getYieldBook();
+    const asset = findYieldAsset(book, str(args.token, 64));
+    if (!asset) return { error: `${String(args.token)} isn't in the ${book.marketName}.` };
+    const amountUsd = positive(args.amountUsd);
+    if (!amountUsd) return { error: "amountUsd must be a positive number." };
+    const kind = OVERLAY_KINDS.find((k) => k === args.kind) as OverlayKind | undefined;
+    const ltv = positive(args.ltv) ?? undefined;
+    if (ltv !== undefined && asset.usdcMaxLtv && ltv > asset.usdcMaxLtv) {
+      return { refused: true, reason: `LTV ${ltv} is above ${asset.symbol}'s max of ${asset.usdcMaxLtv}.` };
+    }
+    const wallet = ctx.trade.walletUsd;
+    const cap = wallet ? wallet * YIELD_RAILS.maxOverlayShare : null;
+    ctx.overlays.push({ id: randomUUID(), token: asset.mint, positionUsd: amountUsd, ...(ltv !== undefined && { ltv }), ...(kind && { kind }) });
+    return {
+      cardShown: true,
+      symbol: asset.symbol,
+      note: "Shown as a card with every rung. The user can simulate an available rung in paper; nothing is signed or deposited.",
+      ...(cap !== null &&
+        amountUsd > cap && {
+          warning: `Over the overlay rail: at most ${YIELD_RAILS.maxOverlayShare * 100}% of the wallet ($${Math.round(cap)}) in overlays.`,
+        }),
     };
   },
 };
@@ -470,8 +965,15 @@ export const TOOLS: ChatTool[] = [
   reviewTradesTool,
   analyzeChartTool,
   updateChartTool,
+  eraseDrawingsTool,
+  setLayoutTool,
+  manageWatchlistTool,
+  showPanelTool,
+  getFeedTool,
+  armPlanTool,
+  getYieldTool,
+  planOverlayTool,
 ];
-
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */
 export async function runTool(

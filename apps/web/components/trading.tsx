@@ -14,17 +14,20 @@ interface Settings {
   risk: RiskSettings;
   /** Paper mode: simulated fills, no signing. On by default. */
   paper: boolean;
+  /** Jev's MEV guard: cap slippage at what the quote needs. On by default. */
+  mevGuard: boolean;
 }
 
 const SETTINGS_KEY = "valine.settings.v1";
 const JOURNAL_KEY = "valine.journal.v1";
-const DEFAULT_SETTINGS: Settings = { risk: DEFAULT_RISK, paper: true };
+const DEFAULT_SETTINGS: Settings = { risk: DEFAULT_RISK, paper: true, mevGuard: true };
 
 interface Trading {
   settings: Settings;
   setRisk: (risk: Partial<RiskSettings>) => void;
   resetRisk: () => void;
   setPaper: (paper: boolean) => void;
+  setMevGuard: (on: boolean) => void;
   journal: JournalEntry[];
   addEntry: (e: JournalEntry) => void;
   updateEntry: (id: string, patch: Partial<JournalEntry>) => void;
@@ -67,7 +70,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   // Read storage after mount so server and client render the same first frame.
   useEffect(() => {
     const s = load<Partial<Settings>>(SETTINGS_KEY, {});
-    setSettings({ risk: normalizeSettings(s.risk), paper: s.paper !== false });
+    setSettings({ risk: normalizeSettings(s.risk), paper: s.paper !== false, mevGuard: s.mevGuard !== false });
     const j = load<unknown>(JOURNAL_KEY, []);
     setJournal(Array.isArray(j) ? (j as JournalEntry[]) : []);
     setLoaded(true);
@@ -117,6 +120,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   );
   const resetRisk = useCallback(() => setSettings((s) => ({ ...s, risk: DEFAULT_RISK })), []);
   const setPaper = useCallback((paper: boolean) => setSettings((s) => ({ ...s, paper })), []);
+  const setMevGuard = useCallback((mevGuard: boolean) => setSettings((s) => ({ ...s, mevGuard })), []);
   const addEntry = useCallback((e: JournalEntry) => {
     journalRef.current = [e, ...journalRef.current].slice(0, 500);
     setJournal(journalRef.current);
@@ -154,6 +158,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       walletUsd,
       taker: address,
       paper: settings.paper,
+      mevGuard: settings.mevGuard,
     }),
     [settings, walletUsd, address],
   );
@@ -163,6 +168,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setRisk,
     resetRisk,
     setPaper,
+    setMevGuard,
     journal,
     addEntry,
     updateEntry,

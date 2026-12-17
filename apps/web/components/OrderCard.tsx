@@ -5,6 +5,8 @@ import { VersionedTransaction } from "@solana/web3.js";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { checkTrade } from "@valine/risk";
 import type { JournalEntry, OrderDraft, OrderPreview } from "@/lib/order-types";
+import { auditFill } from "@/lib/jev/mev";
+import { useJev } from "@/lib/jev/store";
 import { useTrading } from "./trading";
 
 /** Stop and show the new numbers if the fresh quote at Confirm is this much worse than the preview. */
@@ -136,12 +138,33 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         code?: number;
         totalInputAmount?: string;
         totalOutputAmount?: string;
+        outputAmountResult?: string;
       };
       const filled = result.status === "Success";
       const inAmount = result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** fresh.input.decimals : fresh.inAmount;
       const outAmount = result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** fresh.output.decimals : fresh.outAmount;
+      // Jev's MEV audit: what the route produced vs what was quoted.
+      const routeOut = result.outputAmountResult ? Number(result.outputAmountResult) / 10 ** fresh.output.decimals : null;
+      const audit = filled && routeOut !== null ? auditFill(fresh.outAmount, routeOut, fresh.slippageBps ?? null) : null;
+      if (audit) {
+        useJev.getState().pushEvents([
+          {
+            id: `mev:${draft.id}`,
+            key: `mev:${draft.id}`,
+            at: Date.now(),
+            kind: "mev",
+            severity: audit.suspicious ? "alert" : "info",
+            symbol: draft.symbol.toUpperCase(),
+            timeframe: "fill",
+            bar: Math.floor(Date.now() / 1000),
+            price: entryPrice(inAmount, outAmount) ?? 0,
+            text: `${draft.side} ${draft.symbol} ${audit.text}`,
+          },
+        ]);
+      }
       const entry: JournalEntry = {
         ...base,
+        ...(audit && { fillAudit: audit }),
         mode: "live",
         inAmount,
         outAmount,
@@ -203,6 +226,26 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           {draft.route.join(" → ") || "—"}
           {draft.router && <span className="muted"> ({draft.router})</span>}
         </dd>
+        {draft.mev && (
+          <>
+            <dt>MEV (Jev)</dt>
+            <dd className={draft.mev.risk === "high" ? "warn" : ""}>
+              <span className={`mev-risk ${draft.mev.risk}`}>{draft.mev.risk}</span>{" "}
+              {draft.slippageBps !== null && draft.slippageBps !== undefined && <>slippage {draft.slippageBps} bps</>}
+              {draft.mev.capped && <span className="muted"> · capped by Jev</span>}
+              <span className="muted"> · up to {usd(draft.mev.exposureUsd)} exposed</span>
+              {draft.mev.split > 1 && <span className="muted"> · consider {draft.mev.split} smaller orders</span>}
+            </dd>
+          </>
+        )}
+        {draft.minOutAmount ? (
+          <>
+            <dt>Worst case</dt>
+            <dd>
+              {fmt(draft.minOutAmount)} {draft.output.symbol} <span className="muted">(minimum the order accepts)</span>
+            </dd>
+          </>
+        ) : null}
       </dl>
       {[...draft.warnings, ...local.warnings.filter((w) => w.code === "wallet_share").map((w) => w.message)]
         .filter((w, i, all) => all.indexOf(w) === i)
@@ -244,6 +287,9 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         <p className="order-done">
           {state.entry.mode === "paper" ? "Paper fill" : "Filled"}: {fmt(state.entry.inAmount)} {state.entry.input.symbol} →{" "}
           {fmt(state.entry.outAmount)} {state.entry.output.symbol}
+          {state.entry.fillAudit && (
+            <span className={state.entry.fillAudit.suspicious ? "warn" : "muted"}> · Jev: {state.entry.fillAudit.text}</span>
+          )}
           {state.entry.signature && (
             <>
               {" · "}

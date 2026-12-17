@@ -48,10 +48,9 @@ export function Journal() {
   const { journal } = useTrading();
   const { marks } = useWatchers();
   return (
-    <section className="journal">
-      <h2>Journal</h2>
+    <div className="journal">
       {journal.length === 0 ? (
-        <p className="muted">Confirmed orders land here with your note on why. Saved in this browser only.</p>
+        <p className="empty">Confirmed orders land here with your note on why. Saved in this browser only.</p>
       ) : (
         <ul>
           {journal.map((e) => (
@@ -81,6 +80,6 @@ export function Journal() {
           ))}
         </ul>
       )}
-    </section>
+    </div>
   );
 }
