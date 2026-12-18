@@ -1,8 +1,10 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { DEFAULT_RISK, normalizeSettings, spentSince, startOfDay, type RiskSettings } from "@valine/risk";
+import { DEFAULT_RISK, normalizeSettings, startOfDay, type DayPnl, type RiskSettings } from "@valine/risk";
+import { mintsBoughtSince, todayPnl } from "@/lib/journal";
 import type { JournalDigest, JournalEntry, TradeContext } from "@/lib/order-types";
 
 /**
@@ -14,24 +16,27 @@ interface Settings {
   risk: RiskSettings;
   /** Paper mode: simulated fills, no signing. On by default. */
   paper: boolean;
+  /** Pulse's MEV guard: cap slippage at what the quote needs. On by default. */
+  mevGuard: boolean;
 }
 
 const SETTINGS_KEY = "valine.settings.v1";
 const JOURNAL_KEY = "valine.journal.v1";
-const DEFAULT_SETTINGS: Settings = { risk: DEFAULT_RISK, paper: true };
+const DEFAULT_SETTINGS: Settings = { risk: DEFAULT_RISK, paper: true, mevGuard: true };
 
 interface Trading {
   settings: Settings;
   setRisk: (risk: Partial<RiskSettings>) => void;
   resetRisk: () => void;
   setPaper: (paper: boolean) => void;
+  setMevGuard: (on: boolean) => void;
   journal: JournalEntry[];
   addEntry: (e: JournalEntry) => void;
   updateEntry: (id: string, patch: Partial<JournalEntry>) => void;
   /** Recent filled trades with an entry price, for the chat's review_trades tool. */
   journalDigest: () => JournalDigest[];
-  /** USD traded today in the current mode. */
-  spentToday: number;
+  /** Today's P&L in the current mode: what the daily loss cap counts (integer micro-dollars). */
+  today: DayPnl;
   walletUsd: number | null;
   refreshWallet: () => void;
   /** What chat and order requests send to the server. */
@@ -67,7 +72,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   // Read storage after mount so server and client render the same first frame.
   useEffect(() => {
     const s = load<Partial<Settings>>(SETTINGS_KEY, {});
-    setSettings({ risk: normalizeSettings(s.risk), paper: s.paper !== false });
+    setSettings({ risk: normalizeSettings(s.risk), paper: s.paper !== false, mevGuard: s.mevGuard !== false });
     const j = load<unknown>(JOURNAL_KEY, []);
     setJournal(Array.isArray(j) ? (j as JournalEntry[]) : []);
     setLoaded(true);
@@ -79,7 +84,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     if (loaded) localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal));
   }, [journal, loaded]);
 
-  // The daily cap resets at local midnight; re-evaluate once a minute.
+  // The daily loss cap resets at local midnight; re-evaluate once a minute.
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(id);
@@ -92,9 +97,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
-    fetch(`/api/wallet?address=${address}`)
-      .then((r) => r.json() as Promise<{ usd?: number }>)
-      .then((d) => !cancelled && setWalletUsd(typeof d.usd === "number" ? d.usd : null))
+    cachedJson<{ usd?: number }>(`/api/wallet?address=${address}`, { source: "Wallet" })
+      .then((r) => !cancelled && setWalletUsd(typeof r.data.usd === "number" ? r.data.usd : null))
       .catch(() => !cancelled && setWalletUsd(null));
     return () => {
       cancelled = true;
@@ -104,12 +108,28 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   // Mirrors the journal synchronously, so back-to-back confirms each see the earlier fill.
   const journalRef = useRef<JournalEntry[]>([]);
   journalRef.current = journal;
-  const spentFor = (entries: JournalEntry[], mode: "paper" | "live", at: number) =>
-    spentSince(
-      entries.filter((e) => e.status === "filled" && e.mode === mode).map((e) => ({ at: e.at, usd: e.usd })),
-      startOfDay(at, new Date(at).getTimezoneOffset()),
-    );
-  const spentToday = spentFor(journal, settings.paper ? "paper" : "live", now);
+  const mode = settings.paper ? "paper" : "live";
+
+  // Prices for what was bought today, for the open part of today's loss. Once a minute.
+  const [marks, setMarks] = useState<Record<string, number>>({});
+  const todayMints = mintsBoughtSince(journal, mode, startOfDay(now, new Date(now).getTimezoneOffset())).sort().join(",");
+  useEffect(() => {
+    if (!todayMints) return setMarks({});
+    let live = true;
+    const load = () =>
+      cachedJson<{ prices?: Record<string, number> }>(`/api/prices?mints=${todayMints}`, { source: "Prices" })
+        .then((r) => live && r.data.prices && setMarks(r.data.prices))
+        .catch(() => {});
+    void load();
+    const id = setInterval(load, 60_000);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [todayMints]);
+  const marksRef = useRef(marks);
+  marksRef.current = marks;
+  const today = todayPnl(journal, mode, marks, now);
 
   const setRisk = useCallback(
     (risk: Partial<RiskSettings>) => setSettings((s) => ({ ...s, risk: normalizeSettings({ ...s.risk, ...risk }) })),
@@ -117,6 +137,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   );
   const resetRisk = useCallback(() => setSettings((s) => ({ ...s, risk: DEFAULT_RISK })), []);
   const setPaper = useCallback((paper: boolean) => setSettings((s) => ({ ...s, paper })), []);
+  const setMevGuard = useCallback((mevGuard: boolean) => setSettings((s) => ({ ...s, mevGuard })), []);
   const addEntry = useCallback((e: JournalEntry) => {
     journalRef.current = [e, ...journalRef.current].slice(0, 500);
     setJournal(journalRef.current);
@@ -150,10 +171,11 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const tradeContext = useCallback(
     (): TradeContext => ({
       settings: settings.risk,
-      spentTodayUsd: spentFor(journalRef.current, settings.paper ? "paper" : "live", Date.now()),
+      lossTodayMicros: todayPnl(journalRef.current, settings.paper ? "paper" : "live", marksRef.current, Date.now()).loss.toString(),
       walletUsd,
       taker: address,
       paper: settings.paper,
+      mevGuard: settings.mevGuard,
     }),
     [settings, walletUsd, address],
   );
@@ -163,11 +185,12 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setRisk,
     resetRisk,
     setPaper,
+    setMevGuard,
     journal,
     addEntry,
     updateEntry,
     journalDigest,
-    spentToday,
+    today,
     walletUsd,
     refreshWallet,
     tradeContext,

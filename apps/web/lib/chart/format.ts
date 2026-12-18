@@ -1,5 +1,13 @@
 // Ported from attention-fi app/trading_terminal/src/lib/format.ts.
 
+const SUB = "₀₁₂₃₄₅₆₇₈₉";
+const subscript = (n: number) => String(n).replace(/\d/g, (d) => SUB[Number(d)]!);
+
+/**
+ * A price for display. Tiny prices show their leading zeros as a count, the way memecoin traders
+ * read them: 0.0000019012 is "0.0₅1901" (five zeros after "0.", then four significant digits).
+ * Everything at or above 0.0001 keeps plain decimals, with more of them the smaller the price.
+ */
 export function fmtPrice(p: number, precision?: number): string {
   if (!Number.isFinite(p)) return "—";
   if (precision !== undefined) return p.toFixed(precision);
@@ -8,7 +16,18 @@ export function fmtPrice(p: number, precision?: number): string {
   if (abs >= 100) return p.toFixed(2);
   if (abs >= 1) return p.toFixed(4);
   if (abs >= 0.01) return p.toFixed(6);
-  return p.toFixed(8);
+  if (abs === 0) return "0";
+  // zeros between the decimal point and the first significant digit
+  let zeros = Math.floor(-Math.log10(abs));
+  let digits = Math.round(abs * 10 ** (zeros + 4));
+  if (digits >= 10_000) {
+    // rounding carried into another digit: 0.0000099999 -> 0.00001000
+    zeros -= 1;
+    digits = Math.round(digits / 10);
+  }
+  const sign = p < 0 ? "-" : "";
+  if (zeros < 4) return sign + abs.toFixed(zeros + 5);
+  return `${sign}0.0${subscript(zeros)}${String(digits).padStart(4, "0")}`;
 }
 
 export function fmtCompact(n: number): string {

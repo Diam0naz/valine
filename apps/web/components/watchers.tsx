@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { crossed, reviewTrade } from "@valine/risk";
 import type { OrderDraft, Watch } from "@/lib/order-types";
@@ -142,12 +143,13 @@ export function WatchersProvider({ children }: { children: ReactNode }) {
 
     async function poll() {
       try {
-        const res = await fetch(`/api/prices?mints=${mintsKey}`);
-        if (!res.ok) return;
-        const { prices, at } = (await res.json()) as { prices: Record<string, number>; at: number };
+        const r = await cachedJson<{ prices: Record<string, number>; at: number }>(`/api/prices?mints=${mintsKey}`, { source: "Prices" });
+        const { prices, at } = r.data;
         if (cancelled) return;
         setMarks((m) => ({ ...m, ...prices }));
         setMarksAt(at);
+        // Saved prices are for display only: a watch never fires on an old price.
+        if (r.stale) return;
 
         // Fire watches whose level was crossed (once each).
         const fired: Watch[] = [];

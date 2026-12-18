@@ -35,7 +35,8 @@ export function readChartTheme(): ChartTheme {
     upMuted: cssVar(styles, "--tk-up-muted"),
     downMuted: cssVar(styles, "--tk-down-muted"),
     accent: cssVar(styles, "--tk-accent"),
-    fontUi: "ui-sans-serif, system-ui, sans-serif",
-    fontNum: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    // The canvas needs real family names: these resolve next/font's generated names.
+    fontUi: cssVar(styles, "--font-ui") || "ui-sans-serif, system-ui, sans-serif",
+    fontNum: cssVar(styles, "--font-num") || "ui-monospace, SFMono-Regular, Menlo, monospace",
   };
 }

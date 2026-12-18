@@ -60,7 +60,7 @@ cp .env.example apps/web/.env.local   # then set GEMINI_API_KEY and/or ANTHROPIC
 1. **Gemini**, if `GEMINI_API_KEY` is set. Models are tried in order:
    `gemini-3.8-flash`, `gemini-3.6-flash`, then `gemini-3.5-flash-lite`
    (override with `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`). On a
-   429/500/503/504 a model is retried twice and then skipped for 60 s.
+   429/500/503/504 a model is retried twice and then skipped for five minutes.
    A blocked or empty reply counts as a failure.
 2. **Claude**, on any Gemini failure, through the SDK's tool runner.
 
@@ -118,6 +118,16 @@ be quoted and traded through Jupiter. Where `api.binance.com` is blocked (the US
 regions), the chart falls back to Binance's market-data mirror (`data-api.binance.vision`). The chart
 also draws pending watch levels and the entry and "wrong if" levels of recent trades in that token.
 
+### Chart analysis by chat
+
+The chat knows which pair and timeframe are on screen (sent with each message). "Do technical
+analysis on this chart" calls `analyze_chart`: 300 Binance candles, read with the attention-fi
+terminal's indicator code (`lib/chart/indicators.ts`): trend from EMA 20/50/200, RSI 14, MACD, ATR,
+Bollinger %B, volume, and support/resistance from clustered swing highs and lows. Then
+`update_chart` draws on the live chart: labelled levels, and indicators (EMA, SMA, Bollinger, VWAP,
+RSI, MACD; oscillators in bands under the candles). It can also switch the pair or timeframe. The bar
+above the chart lists what the chat drew, with remove and Clear.
+
 ### Watchers
 
 "Tell me if SOL drops below $180 and have a $20 buy ready" sets a watch (the `create_watch` tool).
@@ -138,5 +148,5 @@ for the last 30 trades and summarises them.
 ### Model timeouts
 
 Each Gemini call is capped at 30 s and a whole Gemini turn at 70 s; a model that hangs or is
-overloaded is skipped for a minute. Then Claude answers, so `/api/chat` allows 120 s.
+overloaded is skipped for five minutes. Then Claude answers, so `/api/chat` allows 120 s.
 

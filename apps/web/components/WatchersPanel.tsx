@@ -15,17 +15,16 @@ export function WatchersPanel() {
   }, []);
 
   return (
-    <section className="watchers">
-      <div className="watchers-head">
-        <h2>Watchers</h2>
-        {permission === "default" && watches.length > 0 && (
+    <div className="watchers">
+      {permission === "default" && watches.length > 0 && (
+        <div className="watchers-head">
           <button type="button" className="link" onClick={() => void Notification.requestPermission().then(setPermission)}>
             Turn on browser alerts
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {watches.length === 0 ? (
-        <p className="muted">
+        <p className="empty">
           Ask the chat: &ldquo;Tell me if SOL drops below $180 and have a $20 buy ready.&rdquo; Watches check every 20 seconds
           while Valine is open, and never trade on their own.
         </p>
@@ -38,7 +37,7 @@ export function WatchersPanel() {
             return (
               <li key={w.id} className={fired ? "fired" : "pending"}>
                 <div className="watch-row">
-                  <span className={`led ${fired ? (w.direction === "above" ? "up" : "down") : "live"}`} />
+                  <span className={`led ${fired ? (w.direction === "above" ? "up" : "down") : "armed"}`} />
                   <strong>{w.symbol}</strong>
                   <span>
                     {w.direction} {usd(w.level)}
@@ -87,6 +86,6 @@ export function WatchersPanel() {
           })}
         </ul>
       )}
-    </section>
+    </div>
   );
 }

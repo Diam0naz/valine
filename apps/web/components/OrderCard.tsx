@@ -1,11 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { LevelInputs } from "./chart/LevelInputs";
+import { useLevels } from "@/lib/chart/levels";
+import { offlineMessage } from "@/lib/offline/status";
+import { useEffect, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { checkTrade } from "@valine/risk";
+import { checkTrade, formatUsd, maxLossAt, priceOf, usdToMicros } from "@valine/risk";
+import { fillUsd } from "@/lib/journal";
 import type { JournalEntry, OrderDraft, OrderPreview } from "@/lib/order-types";
+import { auditFill } from "@/lib/pulse/mev";
+import { usePulse } from "@/lib/pulse/store";
+import { isExit } from "@/lib/portfolio/model";
 import { useTrading } from "./trading";
+import { CoachCalls, type CoachResult } from "./coach/CoachCalls";
+import { useCoach } from "@/lib/coach/store";
 
 /** Stop and show the new numbers if the fresh quote at Confirm is this much worse than the preview. */
 const MAX_DRIFT = 0.02;
@@ -21,12 +30,12 @@ type State =
 const fmt = (n: number, max = 6) => n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? Math.min(max, 4) : max });
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s);
 }
-function fromBase64(b64: string): Uint8Array {
+export function fromBase64(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
@@ -36,13 +45,44 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
   const [why, setWhy] = useState(`${draft.thesis}\nWrong if: ${draft.invalidation}`);
   const [state, setState] = useState<State>({ kind: "idle" });
   const paper = trading.settings.paper;
+  // Coach mode: your calls before Confirm. Exits to stables skip it: getting out must stay fast.
+  const coachOn = useCoach((s) => s.enabled) && !isExit(draft.input.mint, draft.output.mint);
+  const [calls, setCalls] = useState<CoachResult | null>(null);
 
-  // Re-check the rails in the browser too: spend may have changed since the preview.
+  const exit = isExit(draft.input.mint, draft.output.mint);
+  const tokenPrice = draft.side === "buy" ? draft.usd / draft.outAmount : draft.usd / draft.inAmount;
+  // Max loss under the user's limits: at their wrong-if (coach call, else the agent's), or the whole trade.
+  const usdMicros = draft.usdMicros ? BigInt(draft.usdMicros) : usdToMicros(draft.usd);
+  // Wrong-if and target live in the shared levels store, so the chart's lines and this card move
+  // together. In coach mode the wrong-if starts empty (it's the trader's call); otherwise it starts
+  // at the agent's suggestion.
+  const level = useLevels((s) => s.cards[draft.id]);
+  const closed = state.kind === "done" || state.kind === "dismissed";
+  useEffect(() => {
+    const levels = useLevels.getState();
+    if (exit || closed) return levels.close(draft.id);
+    levels.open({
+      id: draft.id,
+      symbol: draft.symbol,
+      mint: draft.side === "buy" ? draft.output.mint : draft.input.mint,
+      side: draft.side,
+      entry: tokenPrice,
+      wrongIf: coachOn ? null : (draft.invalidationPrice ?? null),
+      target: null,
+      suggestedWrongIf: draft.invalidationPrice ?? null,
+    });
+    return () => useLevels.getState().close(draft.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.id, exit, closed]);
+  const wrongIf = level ? level.wrongIf : (draft.invalidationPrice ?? null);
+  const target = level?.target ?? null;
+  const entryE12 = draft.priceE12 ? BigInt(draft.priceE12) : null;
+  const maxLoss = exit ? 0n : entryE12 && wrongIf ? maxLossAt(usdMicros, entryE12, priceOf(wrongIf)) : usdMicros;
+  // Re-check the rails in the browser too: today's loss may have changed since the preview.
   const local = checkTrade(
-    { tradeUsd: draft.usd, spentTodayUsd: trading.spentToday, walletUsd: trading.walletUsd },
+    { trade: usdMicros, lossToday: trading.today.loss, maxLoss, wallet: trading.walletUsd === null ? null : usdToMicros(trading.walletUsd), exit },
     trading.settings.risk,
   );
-  const tokenPrice = draft.side === "buy" ? draft.usd / draft.outAmount : draft.usd / draft.inAmount;
 
   async function confirm(acceptMoved?: OrderPreview) {
     if (!paper && (!publicKey || !signTransaction)) {
@@ -59,6 +99,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           outputMint: draft.output.mint,
           amountRaw: draft.amountRaw,
           trade: trading.tradeContext(),
+          wrongIf,
         }),
       });
       const data = (await res.json()) as {
@@ -89,12 +130,14 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         symbol: draft.symbol,
         input: fresh.input,
         output: fresh.output,
-        why: why.trim(),
+        why: coachOn && calls ? `${calls.thesis}\nWrong if: ${calls.wrongIf}` : why.trim(),
         // For the journal review: what was traded, at what USD price, and when the idea is wrong.
         mint: draft.side === "buy" ? fresh.output.mint : fresh.input.mint,
-        thesis: draft.thesis,
-        invalidation: draft.invalidation,
-        invalidationPrice: draft.invalidationPrice ?? null,
+        thesis: coachOn && calls?.thesis ? calls.thesis : draft.thesis,
+        invalidation: wrongIf ? `price reaches ${wrongIf}` : draft.invalidation,
+        invalidationPrice: wrongIf,
+        targetPrice: target,
+        ...(coachOn && calls?.record && { coach: calls.record }),
       };
       /** USD per token of the traded token, from the amounts that actually filled. */
       const entryPrice = (inAmount: number, outAmount: number) => {
@@ -110,6 +153,9 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           inAmount: fresh.inAmount,
           outAmount: fresh.outAmount,
           usd: fresh.usd,
+          inRaw: fresh.amountRaw,
+          outRaw: fresh.outRaw,
+          usdMicros: fillUsd(fresh, fresh.amountRaw, fresh.outRaw, fresh.usdMicros),
           entryPrice: entryPrice(fresh.inAmount, fresh.outAmount),
           status: "filled",
         };
@@ -136,16 +182,40 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         code?: number;
         totalInputAmount?: string;
         totalOutputAmount?: string;
+        outputAmountResult?: string;
       };
       const filled = result.status === "Success";
       const inAmount = result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** fresh.input.decimals : fresh.inAmount;
       const outAmount = result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** fresh.output.decimals : fresh.outAmount;
+      // Pulse's MEV audit: what the route produced vs what was quoted.
+      const routeOut = result.outputAmountResult ? Number(result.outputAmountResult) / 10 ** fresh.output.decimals : null;
+      const audit = filled && routeOut !== null ? auditFill(fresh.outAmount, routeOut, fresh.slippageBps ?? null) : null;
+      if (audit) {
+        usePulse.getState().pushEvents([
+          {
+            id: `mev:${draft.id}`,
+            key: `mev:${draft.id}`,
+            at: Date.now(),
+            kind: "mev",
+            severity: audit.suspicious ? "alert" : "info",
+            symbol: draft.symbol.toUpperCase(),
+            timeframe: "fill",
+            bar: Math.floor(Date.now() / 1000),
+            price: entryPrice(inAmount, outAmount) ?? 0,
+            text: `${draft.side} ${draft.symbol} ${audit.text}`,
+          },
+        ]);
+      }
       const entry: JournalEntry = {
         ...base,
+        ...(audit && { fillAudit: audit }),
         mode: "live",
         inAmount,
         outAmount,
         usd: fresh.usd,
+        inRaw: result.totalInputAmount ?? fresh.amountRaw,
+        outRaw: result.totalOutputAmount ?? fresh.outRaw,
+        usdMicros: fillUsd(fresh, result.totalInputAmount ?? fresh.amountRaw, result.totalOutputAmount ?? fresh.outRaw, fresh.usdMicros),
         entryPrice: entryPrice(inAmount, outAmount),
         status: filled ? "filled" : "failed",
         signature: result.signature,
@@ -155,7 +225,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
       trading.refreshWallet();
       setState(filled ? { kind: "done", entry } : { kind: "error", message: entry.error! });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = offlineMessage(err);
       setState({ kind: "error", message: /reject|denied|cancel/i.test(msg) ? "You cancelled the signature. Nothing was sent." : msg });
     }
   }
@@ -203,6 +273,48 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           {draft.route.join(" → ") || "—"}
           {draft.router && <span className="muted"> ({draft.router})</span>}
         </dd>
+        {draft.mev && (
+          <>
+            <dt>MEV (Pulse)</dt>
+            <dd className={draft.mev.risk === "high" ? "warn" : ""}>
+              <span className={`mev-risk ${draft.mev.risk}`}>{draft.mev.risk}</span>{" "}
+              {draft.slippageBps !== null && draft.slippageBps !== undefined && <>slippage {draft.slippageBps} bps</>}
+              {draft.mev.capped && <span className="muted"> · capped by Pulse</span>}
+              <span className="muted"> · up to {usd(draft.mev.exposureUsd)} exposed</span>
+              {draft.mev.split > 1 && <span className="muted"> · consider {draft.mev.split} smaller orders</span>}
+            </dd>
+          </>
+        )}
+        {!coachOn && !exit && (
+          <>
+            <dt>Wrong if / target</dt>
+            <dd>
+              <LevelInputs id={draft.id} side={draft.side} entry={tokenPrice} disabled={busy || done} />
+            </dd>
+          </>
+        )}
+        <dt>Max loss</dt>
+        <dd className={exit ? "muted" : ""}>
+          {exit ? (
+            "exit: takes risk off"
+          ) : (
+            <>
+              {formatUsd(maxLoss)}{" "}
+              <span className="muted">
+                {wrongIf ? `if price reaches ${wrongIf}` : "no wrong-if set: the whole trade"} · {formatUsd(trading.today.loss)} lost today of $
+                {trading.settings.risk.dailyLossCapUsd}
+              </span>
+            </>
+          )}
+        </dd>
+        {draft.minOutAmount ? (
+          <>
+            <dt>Worst case</dt>
+            <dd>
+              {fmt(draft.minOutAmount)} {draft.output.symbol} <span className="muted">(minimum the order accepts)</span>
+            </dd>
+          </>
+        ) : null}
       </dl>
       {[...draft.warnings, ...local.warnings.filter((w) => w.code === "wallet_share").map((w) => w.message)]
         .filter((w, i, all) => all.indexOf(w) === i)
@@ -217,10 +329,14 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
             ✕ {v.message}
           </p>
         ))}
-      <label className="why">
-        Why (saved in your journal)
-        <textarea value={why} onChange={(e) => setWhy(e.target.value)} rows={3} maxLength={1000} disabled={busy || done} />
-      </label>
+      {coachOn ? (
+        <CoachCalls draft={draft} price={tokenPrice} onChange={setCalls} disabled={busy || done} />
+      ) : (
+        <label className="why">
+          Why (saved in your journal)
+          <textarea value={why} onChange={(e) => setWhy(e.target.value)} rows={3} maxLength={1000} disabled={busy || done} />
+        </label>
+      )}
 
       {state.kind === "moved" && (
         <div className="order-moved">
@@ -244,6 +360,9 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         <p className="order-done">
           {state.entry.mode === "paper" ? "Paper fill" : "Filled"}: {fmt(state.entry.inAmount)} {state.entry.input.symbol} →{" "}
           {fmt(state.entry.outAmount)} {state.entry.output.symbol}
+          {state.entry.fillAudit && (
+            <span className={state.entry.fillAudit.suspicious ? "warn" : "muted"}> · Pulse: {state.entry.fillAudit.text}</span>
+          )}
           {state.entry.signature && (
             <>
               {" · "}
@@ -257,7 +376,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
 
       {!done && state.kind !== "moved" && (
         <div className="order-actions">
-          <button className="confirm" disabled={busy || !local.ok} onClick={() => void confirm()}>
+          <button className="confirm" disabled={busy || !local.ok || (coachOn && !calls?.ready)} onClick={() => void confirm()}>
             {paper ? "Confirm paper trade" : "Confirm & sign"}
           </button>
           <button className="dismiss" disabled={busy} onClick={() => setState({ kind: "dismissed" })}>

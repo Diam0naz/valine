@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test lib/chart/*.test.ts lib/pulse/*.test.ts lib/terminal/*.test.ts lib/yield/*.test.ts lib/social/*.test.ts lib/portfolio/*.test.ts lib/coach/*.test.ts lib/journal.test.ts lib/lab/*.test.ts lib/known-tokens.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
@@ -21,7 +22,9 @@
     "next": "^16.5.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "server-only": "^0.0.1"
+    "react-resizable-panels": "2.1.9",
+    "server-only": "^0.0.1",
+    "zustand": "5.0.3"
   },
   "devDependencies": {
     "@types/node": "^22",

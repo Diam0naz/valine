@@ -1,17 +1,18 @@
 "use client";
 
+import { formatUsd } from "@valine/risk";
 import { RISK_BOUNDS, type RiskSettings } from "@valine/risk";
 import { useTrading } from "./trading";
 
 const FIELDS: { key: keyof RiskSettings; label: string; unit: string }[] = [
   { key: "maxTradeUsd", label: "Max per trade", unit: "$" },
-  { key: "dailyCapUsd", label: "Daily cap", unit: "$" },
+  { key: "dailyLossCapUsd", label: "Daily loss cap", unit: "$" },
   { key: "walletWarnPct", label: "Warn above", unit: "% of wallet" },
 ];
 
 /** Paper/live switch and risk limits. Paper mode and the limits are on by default. */
 export function Settings() {
-  const { settings, setRisk, resetRisk, setPaper, spentToday } = useTrading();
+  const { settings, setRisk, resetRisk, setPaper, setMevGuard, today } = useTrading();
   const { risk, paper } = settings;
 
   function onPaperChange(next: boolean) {
@@ -28,14 +29,19 @@ export function Settings() {
     <details className="settings">
       <summary>
         <span className={`mode ${paper ? "paper" : "live"}`}>{paper ? "PAPER" : "LIVE"}</span>
-        <span className="muted">
-          ${spentToday.toFixed(2)} of ${risk.dailyCapUsd} today · max ${risk.maxTradeUsd}/trade
+        <span className="num settings-spend" title={`Max $${risk.maxTradeUsd} per trade`}>
+          {formatUsd(today.loss)} lost / ${risk.dailyLossCapUsd} cap today
         </span>
       </summary>
       <div className="settings-body">
+        <p className="label">Risk &amp; mode</p>
         <label className="toggle">
           <input type="checkbox" checked={paper} onChange={(e) => onPaperChange(e.target.checked)} />
           Paper mode (simulated fills, no signing)
+        </label>
+        <label className="toggle" title="Pulse re-quotes with a tighter slippage when Jupiter's is looser than the trade needs, which shrinks what a sandwich can take. Can narrow routing.">
+          <input type="checkbox" checked={settings.mevGuard} onChange={(e) => setMevGuard(e.target.checked)} />
+          Pulse MEV guard (cap slippage at what the quote needs)
         </label>
         {FIELDS.map((f) => (
           <label key={f.key}>
@@ -57,7 +63,7 @@ export function Settings() {
         <button type="button" onClick={resetRisk}>
           Reset to defaults
         </button>
-        <p className="muted">Limits apply to paper and live trading separately. The daily cap resets at local midnight.</p>
+        <p className="muted">Limits apply to paper and live trading separately. The daily loss cap counts today's realized losses plus open losses on today's buys, and resets at local midnight. A trade is refused if its loss at its wrong-if would pass the cap.</p>
       </div>
     </details>
   );

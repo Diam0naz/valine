@@ -1,5 +1,7 @@
 // Shared by the server (building orders) and the browser (cards, journal). No secrets here.
 import type { RiskSettings } from "@valine/risk";
+import type { MevCheck } from "./pulse/mev";
+import type { CoachRecord, TradeReview } from "./coach/process";
 
 export interface TokenRef {
   mint: string;
@@ -13,10 +15,19 @@ export interface OrderPreview {
   output: TokenRef;
   /** Raw integer amount of the input token. */
   amountRaw: string;
+  /** Raw integer amount of the output token, as quoted. */
+  outRaw: string;
+  /** Display only: amounts as decimals. Calculations use the raw and micro fields. */
   inAmount: number;
   outAmount: number;
-  /** Trade size in USD, priced by the server from Jupiter's Price API. */
+  /** Display only. `usdMicros` is the exact size. */
   usd: number;
+  /** Trade size in micro-dollars (integer string), priced by the server. */
+  usdMicros: string;
+  /** USD price of the token being bought or sold, 12 decimals (integer string); absent for exits. */
+  priceE12?: string;
+  /** Worst case under the user's limits: the loss at the wrong-if, or the whole trade without one. */
+  maxLossMicros?: string;
   priceImpactPct: number | null;
   /** Jupiter's fee in bps, and the token it is taken in. */
   feeBps: number | null;
@@ -28,6 +39,13 @@ export interface OrderPreview {
   /** Risk warnings (the trade is allowed). */
   warnings: string[];
   quotedAt: string;
+  /** Slippage tolerance on the order (bps) and the minimum output it allows. */
+  slippageBps?: number | null;
+  minOutAmount?: number | null;
+  /** Pulse's MEV check; `capped` when Pulse re-quoted with a tighter slippage than Jupiter picked. */
+  mev?: MevCheck & { capped: boolean };
+  /** A sell into a stablecoin: the size and daily rails were not applied. */
+  riskExempt?: boolean;
 }
 
 /** What the chat proposes. Nothing runs until the user confirms (and, live, signs). */
@@ -45,12 +63,14 @@ export interface OrderDraft extends OrderPreview {
 /** Trading state the browser sends with each chat and order request. */
 export interface TradeContext {
   settings: RiskSettings;
-  /** USD already traded today in the current mode (from the local journal). */
-  spentTodayUsd: number;
+  /** Today's loss in the current mode, micro-dollars (integer string), from the local journal. */
+  lossTodayMicros: string;
   walletUsd: number | null;
   /** Connected wallet address, or null. */
   taker: string | null;
   paper: boolean;
+  /** Pulse's MEV guard: cap Jupiter's slippage at what the quote needs. On unless turned off. */
+  mevGuard: boolean;
 }
 
 export interface JournalEntry {
@@ -76,8 +96,20 @@ export interface JournalEntry {
   thesis?: string;
   invalidation?: string;
   invalidationPrice?: number | null;
+  /** Live fills: how the fill compared with the quote (Pulse's MEV audit). */
+  fillAudit?: { shortfallBps: number; suspicious: boolean; text: string };
   /** When a review first saw the price past invalidationPrice (sticky). */
   invalidatedAt?: number;
+  /** Exact amounts: micro-dollars and raw token units (integer strings). Older entries lack them. */
+  usdMicros?: string;
+  inRaw?: string;
+  outRaw?: string;
+  /** Where the trader planned to take profit, when they set a target. */
+  targetPrice?: number | null;
+  /** The trader's own calls before the trade (coach mode). */
+  coach?: CoachRecord;
+  /** The trader's review: call 5. */
+  review?: TradeReview;
 }
 
 /** The order a watch prepares when it fires. Sized and quoted only then, with the risk check. */

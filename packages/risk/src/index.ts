@@ -1,17 +1,24 @@
 /**
- * Risk rails for Valine trades. Pure functions: no I/O, no clock reads
- * (callers pass `now`), so the same checks run in the browser, on the server
- * and in tests.
+ * Risk rails for Valine trades (docs/context.md). Pure functions: no I/O, no clock reads (callers
+ * pass `now`), so the same checks run in the browser, on the server and in tests. Money is integer
+ * micro-dollars and base units throughout (see money.ts).
  *
- * Every trade's USD size counts toward the daily cap, buys and sells alike:
- * the cap limits how much the user trades per day, not only what they buy.
+ * The rails, on by default:
+ * - max size per trade;
+ * - a daily loss cap: once today's losses plus this trade's worst case (its loss at its wrong-if, or
+ *   the whole trade without one) would pass the cap, new trades are refused until tomorrow;
+ * - a warning when one trade is a large share of the wallet.
+ *
+ * One exemption, decided 17 Dec 2026: a sell into a stablecoin (an exit) takes risk off, so it is
+ * never refused by a rail. It can lock in a loss, but it stops a bigger one. It is flagged on the card.
  */
+import { formatUsd, usdToMicros, valueOf, type BaseUnits, type Micros, type Price } from "./money.ts";
 
 export interface RiskSettings {
   /** Largest single trade, in USD. */
   maxTradeUsd: number;
-  /** Most USD traded per calendar day (user's local day). */
-  dailyCapUsd: number;
+  /** Most the user may lose in a calendar day (their local day), in USD. */
+  dailyLossCapUsd: number;
   /** Warn when one trade is more than this percent of the wallet's USD value. */
   walletWarnPct: number;
 }
@@ -19,36 +26,52 @@ export interface RiskSettings {
 /** On by default: a new user starts with these. */
 export const DEFAULT_RISK: RiskSettings = {
   maxTradeUsd: 50,
-  dailyCapUsd: 200,
+  dailyLossCapUsd: 50,
   walletWarnPct: 20,
 };
 
 /** Bounds a user can set. Out-of-range values are clamped, junk falls back to the default. */
 export const RISK_BOUNDS: Record<keyof RiskSettings, { min: number; max: number }> = {
   maxTradeUsd: { min: 1, max: 100_000 },
-  dailyCapUsd: { min: 1, max: 1_000_000 },
+  dailyLossCapUsd: { min: 1, max: 1_000_000 },
   walletWarnPct: { min: 1, max: 100 },
 };
 
 const clamp = (n: number, { min, max }: { min: number; max: number }) => Math.min(max, Math.max(min, n));
 
-/** Turns stored or user-sent settings into valid ones. Missing or invalid fields get defaults. */
+/**
+ * Turns stored or user-sent settings into valid ones. Missing or invalid fields get defaults.
+ * Dollar limits keep whole cents. The old `dailyCapUsd` (a spend cap) is not carried over: a loss
+ * cap means something else, so it starts from the default.
+ */
 export function normalizeSettings(input: unknown): RiskSettings {
   const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const out = { ...DEFAULT_RISK };
   for (const key of Object.keys(DEFAULT_RISK) as (keyof RiskSettings)[]) {
     const v = src[key];
     const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
-    if (typeof n === "number" && Number.isFinite(n)) out[key] = clamp(n, RISK_BOUNDS[key]);
+    if (typeof n === "number" && Number.isFinite(n)) {
+      const c = clamp(n, RISK_BOUNDS[key]);
+      out[key] = key === "walletWarnPct" ? Math.round(c) : Math.floor(c * 100) / 100;
+    }
   }
   return out;
 }
 
-/** A completed trade (real or paper), as far as the rails care. */
+/* --------------------------------------------------------- daily loss */
+
+/** A completed trade, as far as the loss cap cares. */
 export interface Fill {
   /** Unix time in ms. */
   at: number;
-  usd: number;
+  side: "buy" | "sell";
+  /** The token bought or sold (not the stablecoin or SOL paid with). */
+  mint: string;
+  decimals: number;
+  /** Token base units bought or sold. */
+  amount: BaseUnits;
+  /** Micro-dollars paid (buy) or received (sell). */
+  usd: Micros;
 }
 
 /**
@@ -61,79 +84,130 @@ export function startOfDay(nowMs: number, tzOffsetMin = 0): number {
   return local - (((local % DAY) + DAY) % DAY) + tzOffsetMin * 60_000;
 }
 
-/** USD traded at or after `sinceMs`. Ignores malformed entries. */
-export function spentSince(fills: readonly Fill[], sinceMs: number): number {
-  let sum = 0;
-  for (const f of fills) {
-    if (Number.isFinite(f.at) && Number.isFinite(f.usd) && f.usd > 0 && f.at >= sinceMs) sum += f.usd;
-  }
-  return sum;
+export interface DayPnl {
+  /** Realized P&L of today's sells against their average cost. */
+  realized: Micros;
+  /** Open P&L of what was bought today and is still held, at `marks`. Unpriced tokens count as zero. */
+  open: Micros;
+  /** realized + open */
+  net: Micros;
+  /** What the loss cap counts: the net loss, or zero on a winning day. */
+  loss: Micros;
 }
 
-export type ViolationCode = "invalid_size" | "max_trade" | "daily_cap";
-export type WarningCode = "wallet_share" | "wallet_unknown";
+/**
+ * Today's P&L from fills (any order) and current prices. Cost is the running average per token;
+ * a sell takes its share of the cost, and of today's buys, pro rata.
+ */
+export function dayPnl(fills: readonly Fill[], marks: Readonly<Record<string, Price>>, sinceMs: number): DayPnl {
+  const book = new Map<string, { qty: bigint; cost: bigint; todayQty: bigint; todayCost: bigint; decimals: number }>();
+  let realized = 0n;
+  for (const f of [...fills].filter((x) => Number.isFinite(x.at) && x.amount > 0n && x.usd >= 0n).sort((a, b) => a.at - b.at)) {
+    const b = book.get(f.mint) ?? { qty: 0n, cost: 0n, todayQty: 0n, todayCost: 0n, decimals: f.decimals };
+    if (f.side === "buy") {
+      b.qty += f.amount;
+      b.cost += f.usd;
+      if (f.at >= sinceMs) {
+        b.todayQty += f.amount;
+        b.todayCost += f.usd;
+      }
+    } else if (b.qty > 0n) {
+      const sold = f.amount > b.qty ? b.qty : f.amount;
+      const cost = (b.cost * sold) / b.qty;
+      if (f.at >= sinceMs) realized += (f.usd * sold) / f.amount - cost;
+      const tq = (b.todayQty * sold) / b.qty;
+      b.todayCost -= b.todayQty > 0n ? (b.todayCost * tq) / b.todayQty : 0n;
+      b.todayQty -= tq;
+      b.cost -= cost;
+      b.qty -= sold;
+    }
+    book.set(f.mint, b);
+  }
+  let open = 0n;
+  for (const [mint, b] of book) {
+    const mark = marks[mint];
+    if (b.todayQty > 0n && mark && mark > 0n) open += valueOf(b.todayQty, b.decimals, mark) - b.todayCost;
+  }
+  const net = realized + open;
+  return { realized, open, net, loss: net < 0n ? -net : 0n };
+}
+
+/* --------------------------------------------------------- the check */
+
+export type ViolationCode = "invalid_size" | "max_trade" | "daily_loss";
+export type WarningCode = "wallet_share" | "wallet_unknown" | "exit";
 
 export interface RiskCheck {
   /** false when any violation is present: the order must not be built. */
   ok: boolean;
   violations: { code: ViolationCode; message: string }[];
   warnings: { code: WarningCode; message: string }[];
-  /** USD still allowed today before this trade. */
-  remainingTodayUsd: number;
+  /** How much more the user can lose today before the cap. */
+  lossRoomToday: Micros;
 }
 
 export interface TradeInput {
-  /** USD size of the trade being considered. */
-  tradeUsd: number;
-  /** USD already traded today (see spentSince / startOfDay). */
-  spentTodayUsd: number;
-  /** Wallet value in USD, or null/undefined when unknown (paper mode, no wallet). */
-  walletUsd?: number | null;
+  /** Size of the trade, micro-dollars. */
+  trade: Micros;
+  /** Today's loss so far (DayPnl.loss). */
+  lossToday: Micros;
+  /** Worst case for this trade: its loss at its wrong-if (maxLossAt). Defaults to the whole trade. */
+  maxLoss?: Micros;
+  /** Wallet value, or null/undefined when unknown (paper mode, no wallet). */
+  wallet?: Micros | null;
+  /** A sell into a stablecoin: exempt from the rails. */
+  exit?: boolean;
 }
-
-const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck {
   const s = normalizeSettings(settings);
-  const spent = Number.isFinite(input.spentTodayUsd) && input.spentTodayUsd > 0 ? input.spentTodayUsd : 0;
-  const remainingTodayUsd = Math.max(0, s.dailyCapUsd - spent);
+  const cap = usdToMicros(s.dailyLossCapUsd);
+  const lossToday = input.lossToday > 0n ? input.lossToday : 0n;
+  const lossRoomToday = cap > lossToday ? cap - lossToday : 0n;
   const violations: RiskCheck["violations"] = [];
   const warnings: RiskCheck["warnings"] = [];
-  const size = input.tradeUsd;
+  const size = input.trade;
 
-  if (!Number.isFinite(size) || size <= 0) {
+  if (size <= 0n) {
     violations.push({ code: "invalid_size", message: "Trade size must be a positive USD amount." });
-    return { ok: false, violations, warnings, remainingTodayUsd };
+    return { ok: false, violations, warnings, lossRoomToday };
   }
-  if (size > s.maxTradeUsd) {
+  if (input.exit) {
+    warnings.push({ code: "exit", message: "Exit to a stablecoin: your size and daily loss limits don't apply." });
+    return { ok: true, violations, warnings, lossRoomToday };
+  }
+  const max = usdToMicros(s.maxTradeUsd);
+  if (size > max) {
+    violations.push({ code: "max_trade", message: `${formatUsd(size)} is above your max trade size of ${formatUsd(max)}.` });
+  }
+  const worst = input.maxLoss !== undefined && input.maxLoss >= 0n && input.maxLoss <= size ? input.maxLoss : size;
+  if (lossToday >= cap) {
     violations.push({
-      code: "max_trade",
-      message: `${usd(size)} is above your max trade size of ${usd(s.maxTradeUsd)}.`,
+      code: "daily_loss",
+      message: `You're down ${formatUsd(lossToday)} today, at your daily loss cap of ${formatUsd(cap)}. No new trades until tomorrow.`,
     });
-  }
-  if (size > remainingTodayUsd) {
+  } else if (worst > lossRoomToday) {
     violations.push({
-      code: "daily_cap",
-      message: `${usd(size)} would pass your daily cap of ${usd(s.dailyCapUsd)} (${usd(remainingTodayUsd)} left today).`,
+      code: "daily_loss",
+      message: `If this trade is wrong you could lose ${formatUsd(worst)}, and you can only lose ${formatUsd(lossRoomToday)} more today (cap ${formatUsd(cap)}). Set a closer wrong-if or trade smaller.`,
     });
   }
 
-  const wallet = input.walletUsd;
-  if (wallet === null || wallet === undefined || !Number.isFinite(wallet)) {
+  const wallet = input.wallet;
+  if (wallet === null || wallet === undefined) {
     warnings.push({ code: "wallet_unknown", message: "Wallet value unknown, so the wallet-share check was skipped." });
-  } else {
-    const pct = wallet > 0 ? (size / wallet) * 100 : Infinity;
-    if (pct > s.walletWarnPct) {
-      warnings.push({
-        code: "wallet_share",
-        message:
-          wallet > 0
-            ? `This trade is ${pct.toFixed(0)}% of your wallet (${usd(wallet)}), above your ${s.walletWarnPct}% warning level.`
-            : "Your wallet shows no USD value for this trade.",
-      });
-    }
+  } else if (wallet <= 0n || size * 100n > wallet * BigInt(s.walletWarnPct)) {
+    warnings.push({
+      code: "wallet_share",
+      message:
+        wallet > 0n
+          ? `This trade is ${((size * 100n) / wallet).toString()}% of your wallet (${formatUsd(wallet)}), above your ${s.walletWarnPct}% warning level.`
+          : "Your wallet shows no USD value for this trade.",
+    });
   }
 
-  return { ok: violations.length === 0, violations, warnings, remainingTodayUsd };
+  return { ok: violations.length === 0, violations, warnings, lossRoomToday };
 }
+
+export * from "./money.ts";
 export * from "./watch.ts";

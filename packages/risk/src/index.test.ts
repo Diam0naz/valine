@@ -1,97 +1,107 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_RISK, checkTrade, normalizeSettings, spentSince, startOfDay } from "./index.ts";
+import { DEFAULT_RISK, checkTrade, dayPnl, normalizeSettings, priceOf, startOfDay, usdToMicros, type Fill } from "./index.ts";
 
-const S = { maxTradeUsd: 50, dailyCapUsd: 200, walletWarnPct: 20 };
+const S = { maxTradeUsd: 50, dailyLossCapUsd: 40, walletWarnPct: 20 };
+const $ = usdToMicros;
 
 test("defaults are on", () => {
   assert.deepEqual(normalizeSettings(undefined), DEFAULT_RISK);
-  assert.ok(DEFAULT_RISK.maxTradeUsd > 0 && DEFAULT_RISK.dailyCapUsd > 0);
+  assert.ok(DEFAULT_RISK.maxTradeUsd > 0 && DEFAULT_RISK.dailyLossCapUsd > 0);
 });
 
-test("normalizeSettings clamps, parses strings and ignores junk", () => {
-  const s = normalizeSettings({ maxTradeUsd: "25", dailyCapUsd: -5, walletWarnPct: 500, extra: 1 });
-  assert.deepEqual(s, { maxTradeUsd: 25, dailyCapUsd: 1, walletWarnPct: 100 });
-  assert.deepEqual(normalizeSettings({ maxTradeUsd: NaN, dailyCapUsd: "abc", walletWarnPct: null }), DEFAULT_RISK);
+test("normalizeSettings clamps, parses strings, keeps cents and ignores junk", () => {
+  const s = normalizeSettings({ maxTradeUsd: "25.129", dailyLossCapUsd: -5, walletWarnPct: 500, extra: 1 });
+  assert.deepEqual(s, { maxTradeUsd: 25.12, dailyLossCapUsd: 1, walletWarnPct: 100 });
+  assert.deepEqual(normalizeSettings({ maxTradeUsd: NaN, dailyLossCapUsd: "abc", walletWarnPct: null }), DEFAULT_RISK);
+  assert.equal(normalizeSettings({ dailyCapUsd: 200 }).dailyLossCapUsd, DEFAULT_RISK.dailyLossCapUsd, "the old spend cap isn't a loss cap");
 });
 
 test("a trade within every limit passes", () => {
-  const r = checkTrade({ tradeUsd: 10, spentTodayUsd: 0, walletUsd: 1000 }, S);
+  const r = checkTrade({ trade: $(10), lossToday: 0n, wallet: $(1000) }, S);
   assert.equal(r.ok, true);
   assert.deepEqual(r.violations, []);
   assert.deepEqual(r.warnings, []);
-  assert.equal(r.remainingTodayUsd, 200);
+  assert.equal(r.lossRoomToday, $(40));
 });
 
-test("refuses a trade above the max size", () => {
-  const r = checkTrade({ tradeUsd: 50.01, spentTodayUsd: 0, walletUsd: 1000 }, S);
-  assert.equal(r.ok, false);
-  assert.deepEqual(r.violations.map((v) => v.code), ["max_trade"]);
+test("refuses a trade above the max size; max size is inclusive", () => {
+  assert.deepEqual(checkTrade({ trade: $("50.01"), lossToday: 0n, maxLoss: $(1), wallet: $(1000) }, S).violations.map((v) => v.code), ["max_trade"]);
+  assert.equal(checkTrade({ trade: $(50), lossToday: 0n, maxLoss: $(5), wallet: $(1000) }, S).ok, true);
 });
 
-test("max size is inclusive", () => {
-  assert.equal(checkTrade({ tradeUsd: 50, spentTodayUsd: 0, walletUsd: 1000 }, S).ok, true);
+test("daily loss cap: worst case counts, the whole trade without a wrong-if", () => {
+  // $50 with no wrong-if could lose $50, more than the $40 cap
+  const r = checkTrade({ trade: $(50), lossToday: 0n, wallet: $(1000) }, S);
+  assert.deepEqual(r.violations.map((v) => v.code), ["daily_loss"]);
+  assert.match(r.violations[0]!.message, /closer wrong-if/);
+  // same trade with a 10% stop risks $5: fine
+  assert.equal(checkTrade({ trade: $(50), lossToday: 0n, maxLoss: $(5), wallet: $(1000) }, S).ok, true);
+  // down $38 already: only $2 of room
+  assert.equal(checkTrade({ trade: $(20), lossToday: $(38), maxLoss: $(3), wallet: $(1000) }, S).ok, false);
+  // at the cap: nothing new
+  const at = checkTrade({ trade: $(1), lossToday: $(40), maxLoss: 1n, wallet: $(1000) }, S);
+  assert.match(at.violations[0]!.message, /No new trades until tomorrow/);
+  assert.equal(at.lossRoomToday, 0n);
 });
 
-test("refuses a trade that passes the daily cap", () => {
-  const r = checkTrade({ tradeUsd: 30, spentTodayUsd: 180, walletUsd: 1000 }, S);
-  assert.equal(r.ok, false);
-  assert.deepEqual(r.violations.map((v) => v.code), ["daily_cap"]);
-  assert.equal(r.remainingTodayUsd, 20);
+test("exits to stablecoins are never refused by a rail", () => {
+  const r = checkTrade({ trade: $(5000), lossToday: $(400), wallet: $(100), exit: true }, S);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.warnings.map((w) => w.code), ["exit"]);
 });
 
-test("reports both violations together", () => {
-  const r = checkTrade({ tradeUsd: 100, spentTodayUsd: 150, walletUsd: 1000 }, S);
-  assert.deepEqual(r.violations.map((v) => v.code).sort(), ["daily_cap", "max_trade"]);
-});
-
-test("rejects zero, negative and non-numeric sizes", () => {
-  for (const tradeUsd of [0, -1, NaN, Infinity]) {
-    const r = checkTrade({ tradeUsd, spentTodayUsd: 0, walletUsd: 1000 }, S);
-    assert.equal(r.ok, false);
-    assert.deepEqual(r.violations.map((v) => v.code), ["invalid_size"]);
+test("rejects zero and negative sizes, even for exits", () => {
+  for (const trade of [0n, -1n]) {
+    assert.deepEqual(checkTrade({ trade, lossToday: 0n, wallet: $(1000) }, S).violations.map((v) => v.code), ["invalid_size"]);
+    assert.equal(checkTrade({ trade, lossToday: 0n, exit: true }, S).ok, false);
   }
 });
 
-test("warns, but allows, a trade above the wallet share", () => {
-  const r = checkTrade({ tradeUsd: 30, spentTodayUsd: 0, walletUsd: 100 }, S);
+test("wallet share: warns but allows; empty and unknown wallets", () => {
+  const r = checkTrade({ trade: $(30), lossToday: 0n, maxLoss: $(3), wallet: $(100) }, S);
   assert.equal(r.ok, true);
   assert.deepEqual(r.warnings.map((w) => w.code), ["wallet_share"]);
   assert.match(r.warnings[0]!.message, /30%/);
-});
-
-test("an empty wallet triggers the wallet-share warning", () => {
-  const r = checkTrade({ tradeUsd: 5, spentTodayUsd: 0, walletUsd: 0 }, S);
-  assert.deepEqual(r.warnings.map((w) => w.code), ["wallet_share"]);
-});
-
-test("unknown wallet value gives a softer warning", () => {
-  const r = checkTrade({ tradeUsd: 5, spentTodayUsd: 0, walletUsd: null }, S);
-  assert.equal(r.ok, true);
-  assert.deepEqual(r.warnings.map((w) => w.code), ["wallet_unknown"]);
+  assert.deepEqual(checkTrade({ trade: $(5), lossToday: 0n, wallet: 0n }, S).warnings.map((w) => w.code), ["wallet_share"]);
+  assert.deepEqual(checkTrade({ trade: $(5), lossToday: 0n, wallet: null }, S).warnings.map((w) => w.code), ["wallet_unknown"]);
 });
 
 test("checkTrade normalizes the settings it is given", () => {
-  const r = checkTrade({ tradeUsd: 60, spentTodayUsd: 0, walletUsd: 1000 }, { ...S, maxTradeUsd: NaN });
-  assert.equal(r.ok, false); // NaN falls back to the 50 default
+  assert.equal(checkTrade({ trade: $(60), lossToday: 0n, maxLoss: 1n }, { ...S, maxTradeUsd: NaN }).ok, false); // NaN -> 50
 });
 
-test("spentSince sums fills from the cutoff and skips bad rows", () => {
-  const fills = [
-    { at: 1000, usd: 10 },
-    { at: 2000, usd: 15 },
-    { at: 3000, usd: NaN },
-    { at: 4000, usd: -5 },
-    { at: 999, usd: 100 },
+const SOL = "So11111111111111111111111111111111111111112";
+const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+const DAY0 = Date.UTC(2026, 11, 17);
+const H = 3_600_000;
+
+test("dayPnl: realized from today's sells, open from today's buys, gains offset losses", () => {
+  const fills: Fill[] = [
+    // yesterday: 1 SOL at $60
+    { at: DAY0 - 5 * H, side: "buy", mint: SOL, decimals: 9, amount: 1_000_000_000n, usd: $(60) },
+    // today: sell half at $50 -> realized -$5
+    { at: DAY0 + 2 * H, side: "buy", mint: BONK, decimals: 5, amount: 10_000_000_000n, usd: $(20) },
+    { at: DAY0 + 1 * H, side: "sell", mint: SOL, decimals: 9, amount: 500_000_000n, usd: $(25) },
   ];
-  assert.equal(spentSince(fills, 1000), 25);
+  const marks = { [SOL]: priceOf(50), [BONK]: priceOf("0.00015") }; // 100,000 BONK bought for $20, now $15: open -$5
+  const p = dayPnl(fills, marks, DAY0);
+  assert.equal(p.realized, -$(5));
+  assert.equal(p.open, -$(5));
+  assert.equal(p.loss, $(10));
+  // a winning day counts as zero loss
+  assert.equal(dayPnl(fills, { ...marks, [BONK]: priceOf("0.0003") }, DAY0).loss, 0n, "BONK +$10 offsets SOL -$5");
+  // yesterday's open position isn't today's loss
+  assert.equal(dayPnl(fills.slice(0, 1), marks, DAY0).loss, 0n);
+  // selling today's lot moves it from open to realized
+  const sold = dayPnl([...fills, { at: DAY0 + 3 * H, side: "sell", mint: BONK, decimals: 5, amount: 10_000_000_000n, usd: $(15) }], marks, DAY0);
+  assert.equal(sold.realized, -$(10));
+  assert.equal(sold.open, 0n);
 });
 
 test("startOfDay respects the local timezone", () => {
   const now = Date.UTC(2026, 11, 16, 0, 30); // 00:30 UTC = 01:30 in UTC+1
   assert.equal(startOfDay(now, 0), Date.UTC(2026, 11, 16));
-  // UTC+1 (offset -60): local midnight is 23:00 UTC the day before
   assert.equal(startOfDay(now, -60), Date.UTC(2026, 11, 15, 23));
-  // UTC-5 (offset 300): 19:30 local on the 15th, midnight is 05:00 UTC on the 15th
   assert.equal(startOfDay(now, 300), Date.UTC(2026, 11, 15, 5));
 });

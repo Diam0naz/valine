@@ -26,16 +26,16 @@ const tools: Anthropic.Beta.BetaTool[] = TOOLS.map((t) => ({
  */
 export async function runClaude(
   turns: ChatTurn[],
-  image: ChatImage | undefined,
+  images: ChatImage[],
   ctx: ToolContext,
 ): Promise<{ reply: string; model: string }> {
   const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((t, i) =>
-    image && i === turns.length - 1
+    images.length && i === turns.length - 1
       ? {
           role: "user",
           content: [
-            { type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data } },
-            { type: "text", text: t.content },
+            ...images.map((im) => ({ type: "image" as const, source: { type: "base64" as const, media_type: im.mimeType, data: im.data } })),
+            { type: "text" as const, text: t.content },
           ],
         }
       : { role: t.role, content: t.content },
