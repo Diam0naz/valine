@@ -1,9 +1,12 @@
 "use client";
 
+import { offlineMessage } from "@/lib/offline/status";
 import { useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { useWallet } from "@solana/wallet-adapter-react";
 import type { JournalEntry, OrderPreview } from "@/lib/order-types";
+import { usdToMicros } from "@valine/risk";
+import { fillUsd } from "@/lib/journal";
 import { USDC_MINT, type Leg, type Plan } from "@/lib/portfolio/model";
 import { useTrading } from "../trading";
 import { fromBase64, toBase64 } from "../OrderCard";
@@ -48,8 +51,11 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          // Exact raw units: the holding's own balance share for sells, USDC micro-units for buys.
           legs: legs.map((l) =>
-            l.side === "sell" ? { inputMint: l.mint, outputMint: USDC_MINT, amount: l.amount! } : { inputMint: USDC_MINT, outputMint: l.mint, amount: Math.floor(l.usd * 100) / 100 },
+            l.side === "sell"
+              ? { inputMint: l.mint, outputMint: USDC_MINT, ...(l.amountRaw ? { amountRaw: l.amountRaw } : { amount: l.amount! }) }
+              : { inputMint: USDC_MINT, outputMint: l.mint, amountRaw: usdToMicros(l.usd.toFixed(2)).toString() },
           ),
           trade: trading.tradeContext(),
         }),
@@ -62,7 +68,7 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
     }
   }
 
-  function entryFor(q: Quoted, inAmount: number, outAmount: number, mode: "paper" | "live", extra: Partial<JournalEntry> = {}): JournalEntry {
+  function entryFor(q: Quoted, inAmount: number, outAmount: number, mode: "paper" | "live", raws: { inRaw: string; outRaw: string }, extra: Partial<JournalEntry> = {}): JournalEntry {
     const p = q.preview!;
     const qty = q.leg.side === "buy" ? outAmount : inAmount;
     return {
@@ -76,6 +82,8 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
       inAmount,
       outAmount,
       usd: p.usd,
+      ...raws,
+      usdMicros: fillUsd(p, raws.inRaw, raws.outRaw, p.usdMicros),
       status: "filled",
       why: `${plan.kind === "exit" ? "Protective exit" : "Rebalance"}: ${q.leg.reason}${why ? ` (${why})` : ""}`,
       mint: q.leg.mint,
@@ -89,7 +97,7 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
     const out: LegResult[] = [...results];
     if (paper) {
       for (const q of good) {
-        trading.addEntry(entryFor(q, q.preview!.inAmount, q.preview!.outAmount, "paper"));
+        trading.addEntry(entryFor(q, q.preview!.inAmount, q.preview!.outAmount, "paper", { inRaw: q.preview!.amountRaw, outRaw: q.preview!.outRaw }));
         out.push({ symbol: q.leg.symbol, side: q.leg.side, ok: true, text: `${fmt(q.preview!.inAmount)} ${q.preview!.input.symbol} → ${fmt(q.preview!.outAmount)} ${q.preview!.output.symbol} (paper)` });
       }
     } else {
@@ -115,12 +123,13 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
           const p = q.preview!;
           const inAmount = result.totalInputAmount ? Number(result.totalInputAmount) / 10 ** p.input.decimals : p.inAmount;
           const outAmount = result.totalOutputAmount ? Number(result.totalOutputAmount) / 10 ** p.output.decimals : p.outAmount;
-          trading.addEntry(entryFor(q, inAmount, outAmount, "live", ok ? { signature: result.signature } : { status: "failed", error: result.error ?? "failed" }));
+          const raws = { inRaw: result.totalInputAmount ?? p.amountRaw, outRaw: result.totalOutputAmount ?? p.outRaw };
+          trading.addEntry(entryFor(q, inAmount, outAmount, "live", raws, ok ? { signature: result.signature } : { status: "failed", error: result.error ?? "failed" }));
           out.push({ symbol: q.leg.symbol, side: q.leg.side, ok, text: ok ? `${fmt(inAmount)} ${p.input.symbol} → ${fmt(outAmount)} ${p.output.symbol}` : (result.error ?? "failed") });
         }
         trading.refreshWallet();
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
+        const msg = offlineMessage(e);
         return setState({ kind: "error", message: /reject|denied|cancel/i.test(msg) ? "You cancelled the signature. Nothing was sent." : msg });
       }
     }
@@ -162,7 +171,7 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
             </p>
           ))}
           <p className="muted batch-note">
-            {sells.length > 0 && `Sell ≈ ${usd(totalSell)} into USDC${exit ? " (exits skip your size and daily limits)" : ""}. `}
+            {sells.length > 0 && `Sell ≈ ${usd(totalSell)} into USDC${exit ? " (exits skip your size and daily loss limits)" : ""}. `}
             {buys.length > 0 && `Then buy ≈ ${usd(totalBuy)} with USDC (your limits apply). `}
             {!paper && "One wallet prompt per phase."}
           </p>

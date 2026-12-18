@@ -11,6 +11,7 @@ import {
   createChart,
   CrosshairMode,
   LineStyle,
+  PriceScaleMode,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
@@ -52,7 +53,31 @@ export interface ChartLine {
   tone: "up" | "down" | "accent" | "warn";
   title: string;
   dotted?: boolean;
+  /** identifies the line to `onLineDrag` */
+  id?: string;
+  /** the user can drag it up and down; `onLineDrag` gets the new price when they let go */
+  draggable?: boolean;
 }
+
+/** A trade on this token (an arrow on the bar it happened in), or a lab rule's change (a dot). */
+export interface TradeMarker {
+  /** unix seconds */
+  time: number;
+  side: "buy" | "sell";
+  text: string;
+  kind?: "trade" | "rule";
+}
+
+/** Another token drawn over this one; both are shown as % change from the left edge of the view. */
+export interface CompareOverlay {
+  feed: CandleFeed;
+  label: string;
+}
+
+const COMPARE_COLOR = "#7aa2f7";
+
+/** How close (px) a press must be to a draggable line to grab it. */
+const GRAB_PX = 6;
 
 /** Study colours, in order of the studies on the chart. */
 const STUDY_COLORS = ["#7aa2f7", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
@@ -69,6 +94,12 @@ export function ChartPane({
   active = true,
   lines = [],
   studies = [],
+  markers = [],
+  onLineDrag,
+  scale = "linear",
+  compare = null,
+  picking = false,
+  onPick,
 }: {
   feed: CandleFeed;
   symbol: string;
@@ -80,6 +111,13 @@ export function ChartPane({
   active?: boolean;
   lines?: ChartLine[];
   studies?: Study[];
+  markers?: TradeMarker[];
+  onLineDrag?: (id: string, price: number) => void;
+  scale?: "linear" | "log";
+  compare?: CompareOverlay | null;
+  /** waiting for a click on a bar (where a replay starts) */
+  picking?: boolean;
+  onPick?: (time: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
@@ -234,7 +272,8 @@ export function ChartPane({
       const series = seriesRef.current;
       const last = feed.candles[feed.candles.length - 1];
       if (!el || !series) return;
-      if (!last) {
+      // No bar, or the last bar closed long ago (a replay, or saved candles): no countdown.
+      if (!last || last.time + feed.barSeconds * 2 < Date.now() / 1000) {
         el.style.display = "none";
         return;
       }
@@ -277,18 +316,204 @@ export function ChartPane({
       series.createPriceLine({
         price: l.price,
         color: l.tone === "up" ? t.up : l.tone === "down" ? t.down : l.tone === "warn" ? WARN : t.accent,
-        lineWidth: 1,
+        lineWidth: l.draggable ? 2 : 1,
         lineStyle: l.dotted ? LineStyle.SparseDotted : LineStyle.Dashed,
         axisLabelVisible: true,
-        title: l.title,
+        title: l.draggable ? `${l.title} ⇕` : l.title,
       }),
     );
+    dragLines.current = parsed.flatMap((l, i) => (l.draggable && l.id ? [{ id: l.id, title: l.title, price: l.price, line: made[i]! }] : []));
     return () => {
+      dragLines.current = [];
       if (seriesRef.current !== series) return; // chart already torn down
       for (const l of made) series.removePriceLine(l);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linesKey, feed]);
+
+  /* ----- dragging lines: wrong-if, target, watch levels ------------------ */
+
+  const dragLines = useRef<{ id: string; title: string; price: number; line: IPriceLine }[]>([]);
+  const onDragRef = useRef(onLineDrag);
+  onDragRef.current = onLineDrag;
+  useEffect(() => {
+    const pane = paneRef.current;
+    const plot = containerRef.current;
+    if (!pane || !plot || !ready) return;
+    const { chart, series } = ready;
+    let drag: { id: string; title: string; line: IPriceLine; price: number; pointer: number } | null = null;
+    const yOf = (e: PointerEvent) => e.clientY - plot.getBoundingClientRect().top;
+    const near = (e: PointerEvent) => {
+      const y = yOf(e);
+      let best: (typeof dragLines.current)[number] | null = null;
+      let bestD = GRAB_PX + 1;
+      for (const l of dragLines.current) {
+        const ly = series.priceToCoordinate(l.price);
+        if (ly === null) continue;
+        const d = Math.abs(ly - y);
+        if (d < bestD) {
+          best = l;
+          bestD = d;
+        }
+      }
+      return best;
+    };
+    // Capture phase on the pane: runs before the drawing layer, so a press on a draggable line moves
+    // the line and nothing else; any other press goes on to the drawing tools as before.
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0 || pane.classList.contains("picking")) return;
+      const hit = near(e);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      drag = { id: hit.id, title: hit.title, line: hit.line, price: hit.price, pointer: e.pointerId };
+      pane.setPointerCapture(e.pointerId);
+      chart.applyOptions({ handleScroll: false, handleScale: false });
+      pane.classList.add("dragging-line");
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!drag) {
+        pane.classList.toggle("over-line", near(e) !== null);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const p = series.coordinateToPrice(yOf(e));
+      if (p === null || !(p > 0)) return;
+      drag.price = p;
+      drag.line.applyOptions({ price: p, title: `${drag.title} ${fmtPrice(p)}` });
+    };
+    const end = (e: PointerEvent, commit: boolean) => {
+      if (!drag) return;
+      e.stopPropagation();
+      const d = drag;
+      drag = null;
+      if (pane.hasPointerCapture(e.pointerId)) pane.releasePointerCapture(e.pointerId);
+      chart.applyOptions({ handleScroll: true, handleScale: true });
+      pane.classList.remove("dragging-line");
+      if (commit) onDragRef.current?.(d.id, d.price);
+    };
+    const onUp = (e: PointerEvent) => end(e, true);
+    const onCancel = (e: PointerEvent) => end(e, false);
+    pane.addEventListener("pointerdown", onDown, true);
+    pane.addEventListener("pointermove", onMove, true);
+    pane.addEventListener("pointerup", onUp, true);
+    pane.addEventListener("pointercancel", onCancel, true);
+    return () => {
+      pane.removeEventListener("pointerdown", onDown, true);
+      pane.removeEventListener("pointermove", onMove, true);
+      pane.removeEventListener("pointerup", onUp, true);
+      pane.removeEventListener("pointercancel", onCancel, true);
+    };
+  }, [ready]);
+
+  /* ----- trade markers: buys and sells on the bars they happened in ------ */
+
+  const markersKey = JSON.stringify(markers);
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    const t = readChartTheme();
+    const list = JSON.parse(markersKey) as TradeMarker[];
+    const apply = () => {
+      const bars = feed.candles;
+      if (!bars.length) return;
+      const step = feed.barSeconds;
+      const first = bars[0]!.time;
+      const last = bars[bars.length - 1]!.time;
+      // Each trade goes on the bar it fell in; trades before the loaded history are left off.
+      const out = list
+        .filter((m) => m.time >= first && m.time < last + step)
+        .map((m) => {
+          const at = first + Math.floor((m.time - first) / step) * step;
+          const rule = m.kind === "rule";
+          return {
+            time: at as UTCTimestamp,
+            position: m.side === "buy" ? ("belowBar" as const) : ("aboveBar" as const),
+            shape: rule ? ("circle" as const) : m.side === "buy" ? ("arrowUp" as const) : ("arrowDown" as const),
+            color: rule ? t.accent : m.side === "buy" ? t.up : t.down,
+            text: m.text,
+          };
+        })
+        .sort((a, b) => a.time - b.time);
+      series.setMarkers(out);
+    };
+    apply();
+    // Reapply on new history, and when a live update adds a bar (a replay stepping forward reveals trades).
+    let count = feed.candles.length;
+    const off = feed.subscribe((ev) => {
+      if (ev === "history" || feed.candles.length !== count) apply();
+      count = feed.candles.length;
+    });
+    return () => {
+      off();
+      if (seriesRef.current === series) series.setMarkers([]);
+    };
+  }, [markersKey, feed]);
+
+  /* ----- price axis: linear, log, or % while comparing ------------------- */
+
+  const hasCompare = !!compare;
+  useEffect(() => {
+    if (!ready) return;
+    ready.chart.priceScale("right").applyOptions({
+      mode: hasCompare ? PriceScaleMode.Percentage : scale === "log" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+    });
+  }, [ready, scale, hasCompare]);
+
+  /* ----- compare overlay: another token's closes on the same % axis ------ */
+
+  const compareFeed = compare?.feed ?? null;
+  const compareLabel = compare?.label ?? "";
+  useEffect(() => {
+    if (!ready || !compareFeed) return;
+    const { chart } = ready;
+    const line = chart.addLineSeries({
+      priceScaleId: "right",
+      color: COMPARE_COLOR,
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: compareLabel,
+    });
+    const all = () => line.setData(compareFeed.candles.map((c) => ({ time: ts(c.time), value: c.close })));
+    all();
+    const off = compareFeed.subscribe((ev) => {
+      if (ev === "history") return all();
+      const c = compareFeed.candles[compareFeed.candles.length - 1];
+      if (c) line.update({ time: ts(c.time), value: c.close });
+    });
+    return () => {
+      off();
+      if (chartRef.current === chart) chart.removeSeries(line);
+    };
+  }, [ready, compareFeed, compareLabel]);
+
+  /* ----- picking a bar: where a replay starts ---------------------------- */
+
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
+  useEffect(() => {
+    const pane = paneRef.current;
+    const plot = containerRef.current;
+    if (!pane || !plot || !ready || !picking) return;
+    pane.classList.add("picking");
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const x = e.clientX - plot.getBoundingClientRect().left;
+      const time = ready.chart.timeScale().coordinateToTime(x);
+      if (typeof time !== "number") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onPickRef.current?.(time);
+    };
+    pane.addEventListener("pointerdown", onDown, true);
+    return () => {
+      pane.classList.remove("picking");
+      pane.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [ready, picking]);
 
   /* ----- studies: the terminal's indicators, drawn by the chat ---------- */
 
@@ -384,6 +609,11 @@ export function ChartPane({
       <div ref={containerRef} className="chart-canvas" />
       <div ref={legendRef} className="chart-legend">
         <span className="chart-symbol">{label ?? symbol}</span>
+        {compare && (
+          <span className="chart-compare" style={{ color: COMPARE_COLOR }} title="Both lines are % change from the left edge of the view">
+            vs {compare.label} · %
+          </span>
+        )}
         <LegendCell label="O" cell="o" />
         <LegendCell label="H" cell="h" />
         <LegendCell label="L" cell="l" />

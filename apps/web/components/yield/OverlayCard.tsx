@@ -67,7 +67,7 @@ export function OverlayCard({
           <input type="number" min={1} value={positionUsd} onChange={(e) => setPositionUsd(Math.max(1, Number(e.target.value) || 1))} />
         </label>
         {asset.usdcMaxLtv && (
-          <label title={`Market max ${pct(asset.usdcMaxLtv)}, liquidation at ${pct(asset.usdcLiquidationLtv)}. Jev suggests ${pct(suggested)}.`}>
+          <label title={`Market max ${pct(asset.usdcMaxLtv)}, liquidation at ${pct(asset.usdcLiquidationLtv)}. Pulse suggests ${pct(suggested)}.`}>
             Borrow LTV
             <input
               type="range"
@@ -123,7 +123,7 @@ export function OverlayCard({
             {o.blocked && <p className="order-warning">{o.blocked}</p>}
             {o.available &&
               (simulated === o.kind ? (
-                <p className="order-done">Simulated: tracking it in Yield, with Jev watching.</p>
+                <p className="order-done">Simulated: tracking it in Yield, with Pulse watching.</p>
               ) : (
                 <button type="button" className="tool-button" onClick={() => simulate(o)}>
                   Simulate in paper

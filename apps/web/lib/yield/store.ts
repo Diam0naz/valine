@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson } from "../offline/fetch";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -34,13 +35,12 @@ const TTL_MS = 5 * 60_000;
 export function refreshYieldBook(force = false): Promise<void> {
   if (inflight) return inflight;
   if (!force && book && Date.now() - fetchedAt < TTL_MS) return Promise.resolve();
-  inflight = fetch("/api/yield")
-    .then(async (r) => {
-      const data = (await r.json()) as YieldBook & { error?: string };
-      if (!r.ok || data.error) throw new Error(data.error ?? `HTTP ${r.status}`);
-      book = data;
+  inflight = cachedJson<YieldBook>("/api/yield", { source: "Yield rates" })
+    .then((r) => {
+      book = r.data;
       error = null;
-      fetchedAt = Date.now();
+      // a saved copy is retried at the next refresh, not trusted for five minutes
+      fetchedAt = r.stale ? 0 : Date.now();
     })
     .catch((e: unknown) => {
       error = e instanceof Error ? e.message : "Yield rates unavailable";

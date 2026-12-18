@@ -1,8 +1,19 @@
 import "server-only";
 import { STABLE_MINTS, isExit } from "./portfolio/model";
-import { checkTrade, normalizeSettings } from "@valine/risk";
+import {
+  PRICE_SCALE,
+  amountFor,
+  checkTrade,
+  maxLossAt,
+  microsToNumber,
+  normalizeSettings,
+  priceOf,
+  toUnits,
+  usdToMicros,
+  valueOf,
+} from "@valine/risk";
 import { SOL_MINT, USDC_MINT, getOrder, getPrices, resolveToken, searchTokens, type JupiterOrder } from "./jupiter";
-import { assessMev, shouldCap } from "./jev/mev";
+import { assessMev, shouldCap } from "./pulse/mev";
 import type { JournalDigest, OrderPreview, TokenRef, TradeContext } from "./order-types";
 
 const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -15,11 +26,11 @@ const KNOWN: Record<string, TokenRef> = {
 /** Trading state from the browser. Missing or bad fields fall back to the safe side: paper mode, rails on. */
 export function parseTradeContext(input: unknown): TradeContext {
   const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-  const spent = Number(src.spentTodayUsd);
+  const loss = typeof src.lossTodayMicros === "string" && /^\d{1,20}$/.test(src.lossTodayMicros) ? src.lossTodayMicros : "0";
   const wallet = src.walletUsd === null || src.walletUsd === undefined ? NaN : Number(src.walletUsd);
   return {
     settings: normalizeSettings(src.settings),
-    spentTodayUsd: Number.isFinite(spent) && spent > 0 ? spent : 0,
+    lossTodayMicros: loss,
     walletUsd: Number.isFinite(wallet) && wallet >= 0 ? wallet : null,
     taker: typeof src.taker === "string" && ADDRESS_RE.test(src.taker) ? src.taker : null,
     paper: src.paper !== false,
@@ -57,12 +68,13 @@ export async function tokenRefForMint(mint: string): Promise<TokenRef> {
   return ref;
 }
 
+/** Display only: a raw amount as a decimal number. */
 const toUi = (raw: string, decimals: number) => Number(raw) / 10 ** decimals;
 
-function toRaw(ui: number, decimals: number): string {
-  const raw = Math.floor(ui * 10 ** decimals);
-  if (!Number.isSafeInteger(raw) || raw <= 0) throw new Error("Amount is too small or too large to trade.");
-  return String(raw);
+function positiveRaw(raw: bigint): string {
+  if (raw <= 0n) throw new Error("Amount is too small to trade.");
+  if (raw >= 2n ** 64n) throw new Error("Amount is too large to trade.");
+  return raw.toString();
 }
 
 /* ---------------------------------------------------------------- quote */
@@ -80,36 +92,51 @@ export async function quote(
   p: { input: TokenRef; output: TokenRef; amountRaw: string },
   trade: TradeContext,
   taker?: string,
+  /** USD price at which the thesis is wrong: sets the trade's worst case for the daily loss cap. */
+  wrongIf?: number | null,
 ): Promise<QuoteResult> {
   if (p.input.mint === p.output.mint) throw new Error("Input and output are the same token.");
   if (!/^\d+$/.test(p.amountRaw) || p.amountRaw === "0") throw new Error("Invalid amount.");
   // An exit into a stablecoin needs no price lookup: the rails don't apply, and the stablecoin it
   // returns is its dollar value. One less call to fail when everyone is selling at once.
   const exit = isExit(p.input.mint, p.output.mint);
-  let usd = 0;
+  // Money is integer from here on: micro-dollars, raw token units, 12-decimal prices.
+  let usdMicros = 0n;
+  let tradedPrice: bigint | null = null;
+  const traded = [p.input, p.output].find((t) => !STABLES.has(t.mint) && t.mint !== SOL_MINT) ?? (exit ? p.input : p.output);
   if (!exit) {
     const prices = await getPrices([p.input.mint, p.output.mint]);
     const inputPrice = prices[p.input.mint];
     if (!inputPrice) throw new Error(`No live USD price for ${p.input.symbol}, so the risk check can't run.`);
-    usd = toUi(p.amountRaw, p.input.decimals) * inputPrice;
+    usdMicros = valueOf(BigInt(p.amountRaw), p.input.decimals, priceOf(inputPrice));
+    const tp = prices[traded.mint];
+    tradedPrice = tp ? priceOf(tp) : null;
   }
+  const maxLoss = exit ? 0n : tradedPrice ? maxLossAt(usdMicros, tradedPrice, wrongIf && wrongIf > 0 ? priceOf(wrongIf) : null) : usdMicros;
 
-  // A sell into a stablecoin reduces risk: the size and daily rails exist to stop risk being added,
-  // so they don't block getting out (the user's choice; they still sign it).
-  const check = exit
-    ? { ok: true, violations: [], warnings: [{ message: "Exit to a stablecoin: your size and daily limits don't apply." }] }
-    : checkTrade({ tradeUsd: usd, spentTodayUsd: trade.spentTodayUsd, walletUsd: trade.walletUsd }, trade.settings);
+  // The rails, including the exit exemption, live in @valine/risk: no caller can apply them differently.
+  const check = checkTrade(
+    {
+      trade: exit ? 1n : usdMicros,
+      lossToday: BigInt(trade.lossTodayMicros),
+      maxLoss,
+      wallet: trade.walletUsd === null ? null : usdToMicros(trade.walletUsd),
+      exit,
+    },
+    trade.settings,
+  );
   if (!check.ok) return { ok: false, violations: check.violations.map((v) => v.message) };
 
   const req = { inputMint: p.input.mint, outputMint: p.output.mint, amount: p.amountRaw, taker };
-  const traded = [p.input, p.output].find((t) => !STABLES.has(t.mint) && t.mint !== SOL_MINT) ?? p.output;
   const [first, liquidityUsd] = await Promise.all([getOrder(req), liquidityOf(traded.mint)]);
   let order = first;
   const built = (o: JupiterOrder) => !(o.errorMessage || o.errorCode || (taker && !o.transaction));
   if (!built(order)) {
     throw new Error(`Jupiter could not build this order: ${order.errorMessage ?? `code ${order.errorCode ?? "unknown"}`}`);
   }
-  if (exit) usd = toUi(order.outAmount, p.output.decimals);
+  // An exit's size is the stablecoin it returns, at $1.
+  if (exit) usdMicros = valueOf(BigInt(order.outAmount), p.output.decimals, PRICE_SCALE);
+  const usd = microsToNumber(usdMicros);
   const impactOf = (o: JupiterOrder) =>
     typeof o.priceImpact === "number" ? o.priceImpact : o.priceImpactPct !== undefined ? Number(o.priceImpactPct) * 100 : NaN;
   const hops = (order.routePlan ?? []).length || 1;
@@ -122,7 +149,7 @@ export async function quote(
   });
   let mev = assessMev(mevIn(order));
   let capped = false;
-  // Jev's guard: Jupiter's tolerance is looser than this quote needs, so ask again with the cap.
+  // Pulse's guard: Jupiter's tolerance is looser than this quote needs, so ask again with the cap.
   // A fixed slippage puts Jupiter in "manual" mode, which can narrow routing; keep the first order if
   // the capped one can't be built or prices worse.
   if (trade.mevGuard && shouldCap(mev)) {
@@ -153,12 +180,16 @@ export async function quote(
     referralFeeBps: order.referralFeeBps ?? null,
     route: [...new Set((order.routePlan ?? []).map((r) => r.swapInfo?.label).filter((l): l is string => !!l))],
     router: order.router ?? null,
-    warnings: [...check.warnings.map((w) => w.message), ...(mev.risk === "high" ? [`Jev: high MEV risk (${mev.reasons[0]}).`] : [])],
+    warnings: [...check.warnings.map((w) => w.message), ...(mev.risk === "high" ? [`Pulse: high MEV risk (${mev.reasons[0]}).`] : [])],
     quotedAt: new Date().toISOString(),
     slippageBps: typeof order.slippageBps === "number" ? order.slippageBps : null,
     minOutAmount: order.otherAmountThreshold ? toUi(order.otherAmountThreshold, p.output.decimals) : null,
     mev: { ...mev, capped },
     ...(exit && { riskExempt: true }),
+    outRaw: order.outAmount,
+    usdMicros: usdMicros.toString(),
+    ...(tradedPrice !== null && { priceE12: tradedPrice.toString() }),
+    ...(!exit && { maxLossMicros: maxLoss.toString() }),
   };
   return { ok: true, preview, order };
 }
@@ -192,20 +223,21 @@ export async function sizeOrder(a: ProposeArgs): Promise<{ input: TokenRef; outp
   const hasTokens = typeof a.amountTokens === "number" && a.amountTokens > 0;
   if (hasUsd === hasTokens) throw new Error("Give exactly one of amountUsd or amountTokens, as a positive number.");
 
-  let inputUi: number;
+  // The model's numbers become exact integers here, once.
+  let raw: bigint;
   if (hasTokens) {
     if (a.side === "buy") throw new Error("For buys, give the size in USD (amountUsd).");
-    inputUi = a.amountTokens!;
+    raw = toUnits(a.amountTokens!, input.decimals);
   } else if (input.mint === USDC_MINT) {
-    // "Buy $10 of SOL" means pay 10 USDC; the risk check still prices USDC live.
-    inputUi = a.amountUsd!;
+    // "Buy $10 of SOL" means pay 10 USDC: USDC's base unit is the micro-dollar.
+    raw = usdToMicros(a.amountUsd!);
   } else {
     const prices = await getPrices([input.mint]);
     const price = prices[input.mint];
     if (!price) throw new Error(`No live USD price for ${input.symbol}.`);
-    inputUi = a.amountUsd! / price;
+    raw = amountFor(usdToMicros(a.amountUsd!), input.decimals, priceOf(price));
   }
-  return { input, output, amountRaw: toRaw(inputUi, input.decimals), symbol: token.symbol };
+  return { input, output, amountRaw: positiveRaw(raw), symbol: token.symbol };
 }
 
 /* ------------------------------------------------------ journal digest */

@@ -31,6 +31,7 @@ export type ConnectionStatus = "live" | "connecting" | "down";
 export interface CandleProvider {
   readonly name: string;
   getCandles(symbol: string, tf: Timeframe, from: number, to: number): Promise<Candle[]>;
-  subscribeCandles(symbol: string, tf: Timeframe, cb: (c: Candle) => void): Unsubscribe;
+  /** `seed` is the last bar already loaded, for providers that build the forming bar themselves. */
+  subscribeCandles(symbol: string, tf: Timeframe, cb: (c: Candle) => void, seed?: Candle): Unsubscribe;
   subscribeStatus(cb: (s: ConnectionStatus) => void): Unsubscribe;
 }

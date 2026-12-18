@@ -13,15 +13,23 @@ const MAX_CHARS = 4_000;
 const MAX_IMAGE_CHARS = 5_600_000;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
-/** Optional chart screenshot for the newest message. undefined = none, null = invalid. */
-function parseImage(body: unknown): ChatImage | undefined | null {
-  const img = (body as { image?: unknown })?.image;
-  if (img === undefined || img === null) return undefined;
-  const { mimeType, data } = img as Partial<ChatImage>;
+const MAX_IMAGES = 4;
+
+function parseOne(img: unknown): ChatImage | null {
+  const { mimeType, data } = (img ?? {}) as Partial<ChatImage>;
   if (typeof mimeType !== "string" || !IMAGE_TYPES.has(mimeType)) return null;
   if (typeof data !== "string" || data.length === 0 || data.length > MAX_IMAGE_CHARS) return null;
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
   return { mimeType: mimeType as ChatImage["mimeType"], data };
+}
+
+/** Images (chart screenshots, photos) for the newest message: up to four. `image` (one) is still accepted. null = invalid. */
+function parseImages(body: unknown): ChatImage[] | null {
+  const b = body as { images?: unknown; image?: unknown };
+  const list = Array.isArray(b?.images) ? b.images : b?.image !== undefined && b?.image !== null ? [b.image] : [];
+  if (list.length > MAX_IMAGES) return null;
+  const out = list.map(parseOne);
+  return out.every((x): x is ChatImage => x !== null) ? out : null;
 }
 
 function parseTurns(body: unknown): ChatTurn[] | null {
@@ -41,15 +49,15 @@ function parseTurns(body: unknown): ChatTurn[] | null {
   return turns;
 }
 
-/** Jev's recent events as the browser summarised them: short lines, at most ten. */
+/** Pulse's recent events as the browser summarised them: short lines, at most ten. */
 const parsePulse = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 10).map((s) => s.slice(0, 200)) : [];
 
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const turns = parseTurns(body);
-  const image = parseImage(body);
-  if (!turns || image === null) {
+  const images = parseImages(body);
+  if (!turns || images === null) {
     return Response.json({ error: "Invalid chat payload" }, { status: 400 });
   }
 
@@ -58,7 +66,7 @@ export async function POST(req: Request) {
     const journal = parseJournalDigest((body as { journal?: unknown }).journal);
     const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
     const pulse = parsePulse((body as { pulse?: unknown }).pulse);
-    const { reply, provider, model, focus, orders, watches, actions, plans, overlays } = await chat(turns, trade, image, journal, terminal, pulse);
+    const { reply, provider, model, focus, orders, watches, actions, plans, overlays } = await chat(turns, trade, images, journal, terminal, pulse);
     return Response.json({ reply, provider, model, focus, orders, watches, actions, plans, overlays });
   } catch (err) {
     if (err instanceof ChatError) {

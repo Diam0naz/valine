@@ -10,6 +10,9 @@ const WalletMultiButton = dynamic(
   { ssr: false },
 );
 
+/** Tokkenly's site, set by the team. No link is shown until it's configured: a wrong ramp URL is worse than none. */
+const TOKKENLY_URL = /^https:\/\//.test(process.env.NEXT_PUBLIC_TOKKENLY_URL ?? "") ? process.env.NEXT_PUBLIC_TOKKENLY_URL : null;
+
 export function WalletPanel() {
   const { publicKey } = useWallet();
   const { walletUsd } = useTrading();
@@ -17,6 +20,12 @@ export function WalletPanel() {
 
   return (
     <div className="wallet">
+      {TOKKENLY_URL && (
+        // Ramps are Tokkenly's: Valine only links out (docs/context.md). Naira in, crypto out.
+        <a className="tool-button ramp" href={TOKKENLY_URL} target="_blank" rel="noopener noreferrer" title="Buy or sell crypto for naira on Tokkenly (opens their site)">
+          Add funds ↗
+        </a>
+      )}
       <WalletMultiButton />
       {address && (
         // Mainnet value (SOL + tokens Jupiter can price), used for the wallet-share warning.

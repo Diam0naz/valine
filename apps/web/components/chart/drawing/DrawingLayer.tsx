@@ -18,8 +18,8 @@ import {
   type DrawingPoint,
 } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
-import { parsePlan } from "@/lib/jev/plans";
-import { useJev } from "@/lib/jev/store";
+import { parsePlan } from "@/lib/pulse/plans";
+import { usePulse } from "@/lib/pulse/store";
 import { extendRay, FIB_LEVELS, hitAll, hitTest, toPt, type CoordSpace, type Pt } from "./geometry";
 
 const EMPTY: Drawing[] = [];
@@ -735,19 +735,19 @@ function renderDrawing(ctx: CanvasRenderingContext2D, space: CoordSpace, d: Draw
   ctx.setLineDash([]);
 }
 
-/** Arm (or disarm) a Jev plan on this drawing: alert when price crosses it. */
+/** Arm (or disarm) a Pulse plan on this drawing: alert when price crosses it. */
 function AlertButton({ chartKey, drawingId }: { chartKey: string; drawingId: string }) {
-  const plan = useJev((s) => s.plans.find((p) => p.firedAt === null && p.trigger.kind === "drawing" && p.trigger.drawingId === drawingId));
+  const plan = usePulse((s) => s.plans.find((p) => p.firedAt === null && p.trigger.kind === "drawing" && p.trigger.drawingId === drawingId));
   return (
     <button
       type="button"
       className={`mini${plan ? " on" : ""}`}
-      title={plan ? "Jev alerts when price crosses this. Click to disarm." : "Have Jev alert you when price crosses this"}
+      title={plan ? "Pulse alerts when price crosses this. Click to disarm." : "Have Pulse alert you when price crosses this"}
       onClick={() => {
-        const jev = useJev.getState();
-        if (plan) return jev.removePlan(plan.id);
+        const pulse = usePulse.getState();
+        if (plan) return pulse.removePlan(plan.id);
         const p = parsePlan({ symbol: chartKey, drawingId, note: "" }, "you");
-        if (!("error" in p)) jev.addPlans([p]);
+        if (!("error" in p)) pulse.addPlans([p]);
       }}
     >
       {plan ? "Alert on" : "Alert"}

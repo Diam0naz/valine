@@ -1,9 +1,10 @@
 "use client";
 
+import { OfflineBadge } from "./OfflineBadge";
 import { useEffect, useState } from "react";
 import type { ConnectionStatus } from "@/lib/chart/types";
 import { binance } from "@/lib/chart/market";
-import { useJev } from "@/lib/jev/store";
+import { usePulse } from "@/lib/pulse/store";
 import type { WindowId } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
 import { Settings } from "./Settings";
@@ -27,11 +28,11 @@ export function MenuBar({
   return (
     <nav className="menubar" aria-label="Valine">
       <div className="menubar-left">
-        <span className="brand">
-          <span className="brand-mark" aria-hidden>
-            ◆
-          </span>
-          valine
+        <span className="brand" aria-label="Valine">
+          {/* eslint-disable-next-line @next/next/no-img-element -- static SVG from public/brand */}
+          <img className="brand-mark" src="/brand/valine-mark.svg" alt="" width={20} height={12} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="brand-word" src="/brand/valine-wordmark-white.svg" alt="Valine" height={9} />
         </span>
         {open &&
           PANES.map((p) => (
@@ -48,7 +49,8 @@ export function MenuBar({
           ))}
       </div>
       <div className="menubar-right">
-        <JevStatus />
+        <OfflineBadge />
+        <PulseButton />
         <Settings />
         <WalletPanel />
         <FeedStatus />
@@ -58,10 +60,10 @@ export function MenuBar({
   );
 }
 
-/** Jev at a glance: is the System 1 layer watching, thinking, and has it seen anything new. */
-function JevStatus() {
-  const { enabled, status, watching, unread, take } = useJev();
-  const armed = useJev((s) => s.plans.filter((p) => p.firedAt === null).length);
+/** Pulse at a glance: is the System 1 layer watching, thinking, and has it seen anything new. */
+function PulseButton() {
+  const { enabled, status, watching, unread, take } = usePulse();
+  const armed = usePulse((s) => s.plans.filter((p) => p.firedAt === null).length);
   const open = () => {
     const t = useTerminal.getState();
     t.setActivityTab("pulse");
@@ -71,12 +73,12 @@ function JevStatus() {
   return (
     <button
       type="button"
-      className={`menu-item jev-status${take?.priority === "act" && unread ? " hot" : ""}`}
+      className={`menu-item pulse-status${take?.priority === "act" && unread ? " hot" : ""}`}
       onClick={open}
-      title={take ? `Jev: ${take.take}` : "Jev, the fast layer: watches every chart on screen"}
+      title={take ? `Pulse: ${take.take}` : "Pulse, the fast layer: watches every chart on screen"}
     >
       <span className={`led ${led}`} />
-      Jev
+      Pulse
       <span className="muted num">
         {enabled ? `${watching}▦` : "off"}
         {armed ? ` · ${armed} armed` : ""}

@@ -1,30 +1,34 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { useEffect, useRef } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { useJev, type PulseEvent } from "@/lib/jev/store";
+import { usePulse, type PulseEvent } from "@/lib/pulse/store";
 import { SOL_MINT, dangers, entries, exitPlan, paperHoldings, type Holding } from "@/lib/portfolio/model";
 import { usePortfolio } from "@/lib/portfolio/store";
 import { useTerminal } from "@/lib/terminal/store";
 import { useTrading } from "../trading";
-import { notify } from "../jev/JevEngine";
+import { notify } from "../pulse/PulseEngine";
 
 const TICK_MS = 60_000;
 const WALLET_EVERY_MS = 2 * 60_000;
+
+/** Set when any price or balance in this tick came from the saved copy: such a tick never alerts. */
+let staleTick = false;
 
 async function prices(mints: string[]): Promise<Record<string, number>> {
   if (!mints.length) return {};
   const out: Record<string, number> = {};
   for (let i = 0; i < mints.length; i += 50) {
-    const r = await fetch(`/api/prices?mints=${mints.slice(i, i + 50).join(",")}`);
-    const d = (await r.json()) as { prices?: Record<string, number> };
-    Object.assign(out, d.prices ?? {});
+    const r = await cachedJson<{ prices?: Record<string, number> }>(`/api/prices?mints=${mints.slice(i, i + 50).join(",")}`, { source: "Prices" });
+    if (r.stale) staleTick = true;
+    Object.assign(out, r.data.prices ?? {});
   }
   return out;
 }
 
 /**
- * Jev's protection watch, once a minute: what the portfolio is worth (the wallet when connected,
+ * Pulse's protection watch, once a minute: what the portfolio is worth (the wallet when connected,
  * else paper positions), the SOL price, then the danger checks: drawdown from the 24h peak, a crash
  * within the hour, a position far below its entry. On a new danger it alerts in the Pulse and
  * pre-builds the exit plan in the Portfolio tab, so getting out is one review and one signature.
@@ -42,6 +46,7 @@ export function PortfolioWatch() {
   useEffect(() => {
     let live = true;
     const tick = async () => {
+      staleTick = false;
       const { address: addr, journal: j, paper } = ctx.current;
       const store = usePortfolio.getState();
       const now = Date.now();
@@ -56,11 +61,11 @@ export function PortfolioWatch() {
             const p = await prices(cached.holdings.map((h) => h.mint));
             holdings = cached.holdings.map((h) => ({ ...h, usd: p[h.mint] ? h.amount * p[h.mint]! : h.usd }));
           } else {
-            const r = await fetch(`/api/wallet?address=${addr}`);
-            const d = (await r.json()) as { holdings?: Holding[]; error?: string };
-            if (!r.ok || !d.holdings) throw new Error(d.error ?? `HTTP ${r.status}`);
-            holdings = d.holdings;
-            lastWallet.current = { at: now, address: addr, holdings };
+            const r = await cachedJson<{ holdings?: Holding[] }>(`/api/wallet?address=${addr}`, { source: "Wallet" });
+            if (!r.data.holdings) throw new Error("No holdings in the wallet response");
+            holdings = r.data.holdings;
+            if (r.stale) staleTick = true;
+            else lastWallet.current = { at: now, address: addr, holdings };
           }
         } else {
           source = "paper";
@@ -73,8 +78,14 @@ export function PortfolioWatch() {
         const total = holdings.reduce((s, h) => s + h.usd, 0);
         const ent = entries(j, source === "wallet" && !paper ? "live" : "paper");
         store.setSnapshot({ at: now, source, holdings, total, entries: ent });
+        // Saved numbers can show what you hold, but they don't count as history and can't raise an
+        // alarm: a crash or drawdown is only judged on fresh prices.
+        if (staleTick) {
+          staleTick = false;
+          return;
+        }
         store.addSamples(total > 0 ? total : null, solPrice, now);
-        if (!store.protectOn || !useJev.getState().enabled) return store.setDangers([]);
+        if (!store.protectOn || !usePulse.getState().enabled) return store.setDangers([]);
 
         const s = usePortfolio.getState();
         const found = dangers(
@@ -87,11 +98,11 @@ export function PortfolioWatch() {
           s.protect,
         );
         s.setDangers(found);
-        const jev = useJev.getState();
-        const seen = new Set(jev.events.map((e) => e.key));
+        const pulse = usePulse.getState();
+        const seen = new Set(pulse.events.map((e) => e.key));
         const fresh = found.filter((d) => !seen.has(`risk:${d.key}`));
         if (!fresh.length) return;
-        jev.pushEvents(
+        pulse.pushEvents(
           fresh.map<PulseEvent>((d) => ({
             id: `risk:${d.key}:${now}`,
             key: `risk:${d.key}`,

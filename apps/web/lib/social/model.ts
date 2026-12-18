@@ -382,14 +382,13 @@ export function relevance(topic: Topic, p: Profile): { score: number; why: strin
 /* --------------------------------------------------------- options */
 
 export interface TradeOption {
-  kind: "watch" | "starter" | "fade" | "overlay" | "wait" | "research";
+  kind: "watch" | "plan" | "review" | "overlay" | "wait" | "research";
   label: string;
   detail: string;
-  /** What the chat is asked to do. Orders come back as cards the user confirms and signs. */
+  /** What the chat is asked to do. None of these places an order. */
   prompt: string;
 }
 
-const round = (x: number) => (x >= 20 ? Math.round(x / 5) * 5 : Math.max(1, Math.round(x)));
 
 /**
  * Concrete next steps for a topic, sized from the user's habits and capped by their limits.
@@ -402,42 +401,40 @@ export function optionsFor(
   fng: FearGreed | null,
   opts: { stockTokens?: string[] } = {},
 ): TradeOption[] {
+  // Sentiment is context, never a trade trigger (docs/context.md): no option here places an order.
+  // Attention leads to looking: a chart read, an alert, or a plan built on the trader's own calls.
   const out: TradeOption[] = [];
   const token = topic.tokens[0];
-  const base = p.typicalUsd ?? Math.min(20, p.maxTradeUsd);
-  const scale = conf.level === "high" ? 1 : conf.level === "medium" ? 0.5 : 0.25;
-  const extreme = fng && (fng.value <= 20 || fng.value >= 80);
-  const size = Math.min(p.maxTradeUsd, round(base * scale * (extreme ? 0.5 : 1)));
-  const mode = p.paper ? "paper" : "live";
   const fading = topic.momentum !== null && topic.momentum < 0.7;
+  const extreme = fng && (fng.value <= 20 || fng.value >= 80);
 
   if (token) {
     out.push({
       kind: "research",
       label: `Read the ${token} chart`,
-      detail: "Technical read with levels drawn, before any trade.",
+      detail: "Technical read with levels drawn: the evidence attention doesn't give you.",
       prompt: `Do technical analysis on ${token} and draw it. Context: CT attention on "${topic.label}".`,
     });
     out.push({
       kind: "watch",
       label: `Alert on a ${token} breakout`,
-      detail: "Jev watches the level; nothing trades.",
+      detail: "Pulse watches the level; nothing trades.",
       prompt: `Find the nearest resistance on ${token} and tell me if it breaks it (set a watch). Context: "${topic.label}" is getting attention.`,
     });
     if (conf.level !== "low" && !fading) {
       out.push({
-        kind: "starter",
-        label: `Starter: $${size} of ${token} (${mode})`,
-        detail: `${p.typicalUsd ? `half to all of your usual $${round(p.typicalUsd)}` : "small, no trade history yet"}, scaled by ${conf.level} confidence${extreme ? " and extreme sentiment" : ""}; your max is $${p.maxTradeUsd}.`,
-        prompt: `Buy $${size} of ${token}. Thesis: CT attention on "${topic.label}" with ${conf.level} confidence (${conf.reasons.slice(0, 2).join(", ")}). Set the invalidation at the nearest support.`,
+        kind: "plan",
+        label: `Plan a ${token} trade yourself`,
+        detail: `Evidence beyond the hype, then your five calls.${extreme ? " Extreme sentiment: expect violent moves." : ""}`,
+        prompt: `I'm looking at ${token} because of CT attention on "${topic.label}". Attention alone isn't a reason to buy: lay out the evidence beyond it (trend, levels, volume) and then ask me for my thesis and wrong-if. Don't propose an order until I give them.`,
       });
     }
     if (fading && (p.tokens[token] ?? 0) >= 1.5) {
       out.push({
-        kind: "fade",
-        label: `Trim ${token}`,
-        detail: "Attention on it is fading and you hold or trade it.",
-        prompt: `Attention on ${token} is fading. Should I trim my position? Review it against my thesis first.`,
+        kind: "review",
+        label: `Review your ${token} position`,
+        detail: "Attention is fading; check it against your own thesis and wrong-if, not the mood.",
+        prompt: `Attention on ${token} is fading. Review my position against my thesis and wrong-if, using price and levels, not sentiment.`,
       });
     }
     if (opts.stockTokens?.includes(token)) {

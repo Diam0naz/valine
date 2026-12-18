@@ -223,6 +223,8 @@ export const useTerminal = create<TerminalState>()(
               if (a.removeStudies?.length) studies = studies.filter((st) => !a.removeStudies!.includes(studyLabel(st)));
               if (a.studies?.length) studies = mergeStudies(studies, a.studies);
               patch.studies = studies;
+              if (a.scale) patch.scale = a.scale;
+              if (a.compare !== undefined) patch.compare = a.compare ?? undefined;
               get().setPane(i, patch);
               get().setActivePane(i);
               break;
@@ -295,6 +297,8 @@ export function terminalSnapshot(): TerminalView {
       timeframe: p.timeframe,
       indicators: p.studies.map(studyLabel),
       drawings: (s.drawings[chartKey(p.symbol)] ?? []).map(summarizeDrawing),
+      ...(p.scale === "log" ? { scale: "log" as const } : {}),
+      ...(p.compare ? { compare: p.compare } : {}),
     })),
     watchlist: s.watchlist,
     open: s.open,

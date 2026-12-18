@@ -21,7 +21,7 @@ test("local commands become terminal actions", () => {
     panes: [{ pane: 0, symbol: "SOL" }, { pane: 1, symbol: "JUP" }, { pane: 2, symbol: "BONK" }],
   });
   assert.equal(runCommand("/tf 2h", ctx)?.kind, "error");
-  assert.deepEqual(runCommand("/jev off", ctx), { kind: "jev", on: false });
+  assert.deepEqual(runCommand("/pulse off", ctx), { kind: "pulse", on: false });
   assert.equal(runCommand("hello", ctx), null);
 });
 

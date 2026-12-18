@@ -6,12 +6,16 @@ import { ChartWindow } from "@/components/chart/ChartWindow";
 import { Chat } from "@/components/Chat";
 import { Feed } from "@/components/Feed";
 import { Attention } from "@/components/social/Attention";
-import { JevEngine } from "@/components/jev/JevEngine";
-import { YieldWatch } from "@/components/jev/YieldWatch";
+import { PulseEngine } from "@/components/pulse/PulseEngine";
+import { YieldWatch } from "@/components/pulse/YieldWatch";
 import { PortfolioWatch } from "@/components/portfolio/PortfolioWatch";
 import { PortfolioPanel } from "@/components/portfolio/PortfolioPanel";
+import { CoachPanel } from "@/components/coach/CoachPanel";
+import { LabPanel } from "@/components/lab/LabPanel";
+import { LiveRuleWatch } from "@/components/lab/LiveRuleWatch";
+import { PaperRecordWatch } from "@/components/pulse/PaperRecordWatch";
 import { usePortfolio } from "@/lib/portfolio/store";
-import { Pulse } from "@/components/jev/Pulse";
+import { Pulse } from "@/components/pulse/Pulse";
 import { Journal } from "@/components/Journal";
 import { MenuBar } from "@/components/MenuBar";
 import { useTrading } from "@/components/trading";
@@ -21,14 +25,14 @@ import { YieldPanel } from "@/components/yield/YieldPanel";
 import { useYield } from "@/lib/yield/store";
 import { useWatchers } from "@/components/watchers";
 import { Window } from "@/components/ui/Window";
-import { useJev } from "@/lib/jev/store";
+import { usePulse } from "@/lib/pulse/store";
 import type { ActivityTab, LeftTab, WindowId } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
 
 const NARROW = "(max-width: 960px)";
 
 /**
- * The desk: feed/watchlist | chart grid over activity (Jev's pulse, watchers, journal) | chat.
+ * The desk: feed/watchlist | chart grid over activity (the Pulse, watchers, journal) | chat.
  * Everything lives in the terminal store, so the agent can drive it like the user does: windows open
  * and close from the store, panes resize and remember their sizes, Alt+1/2/3 toggle windows.
  */
@@ -82,9 +86,11 @@ export function Terminal() {
 
   return (
     <div className="desktop">
-      <JevEngine />
+      <PulseEngine />
       <YieldWatch />
       <PortfolioWatch />
+      <LiveRuleWatch />
+      <PaperRecordWatch />
       <MenuBar open={narrow ? null : open} onToggle={toggle} />
       {narrow ? (
         <div className="stack">
@@ -198,13 +204,15 @@ function ActivityWindow({ onClose }: { onClose?: () => void }) {
   const setTab = useTerminal((s) => s.setActivityTab);
   const { watches } = useWatchers();
   const { journal } = useTrading();
-  const unread = useJev((s) => s.unread);
-  const firedPlans = useJev((s) => s.plans.filter((p) => p.firedAt !== null).length);
+  const unread = usePulse((s) => s.unread);
+  const firedPlans = usePulse((s) => s.plans.filter((p) => p.firedAt !== null).length);
   const pending = watches.filter((w) => w.triggeredAt === null).length;
   const overlays = useYield((s) => s.overlays.length);
   const danger = usePortfolio((s) => s.dangers.filter((d) => d.severity === "alert").length + (s.pending ? 1 : 0));
   const tabs: { id: ActivityTab; label: string; count?: number; hot?: boolean }[] = [
     { id: "pulse", label: "Pulse", count: tab === "pulse" ? firedPlans : unread, hot: firedPlans > 0 },
+    { id: "coach", label: "Coach" },
+    { id: "lab", label: "Lab" },
     { id: "portfolio", label: "Portfolio", count: danger, hot: danger > 0 },
     { id: "yield", label: "Yield", count: overlays },
     { id: "watchers", label: "Watchers", count: pending },
@@ -212,7 +220,7 @@ function ActivityWindow({ onClose }: { onClose?: () => void }) {
   ];
   return (
     <Window onClose={onClose} title={<Tabs tabs={tabs} value={tab} onChange={setTab} />}>
-      {tab === "pulse" ? <Pulse /> : tab === "portfolio" ? <PortfolioPanel /> : tab === "yield" ? <YieldPanel /> : tab === "watchers" ? <WatchersPanel /> : <Journal />}
+      {tab === "pulse" ? <Pulse /> : tab === "coach" ? <CoachPanel /> : tab === "lab" ? <LabPanel /> : tab === "portfolio" ? <PortfolioPanel /> : tab === "yield" ? <YieldPanel /> : tab === "watchers" ? <WatchersPanel /> : <Journal />}
     </Window>
   );
 }

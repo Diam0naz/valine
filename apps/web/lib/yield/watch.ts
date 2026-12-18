@@ -1,6 +1,6 @@
-// Jev's yield watch: pure checks over paper overlays, run on a timer by <YieldWatch/>. Each alert
+// Pulse's yield watch: pure checks over paper overlays, run on a timer by <YieldWatch/>. Each alert
 // has a stable key per condition (and per day for market hours) so it fires once, not every tick.
-import type { Signal } from "../jev/signals";
+import type { Signal } from "../pulse/signals";
 import { YIELD_RAILS, usMarketOpen, type PaperOverlay, type YieldBook } from "./model.ts";
 
 const fmt = (p: number) => (p >= 100 ? p.toFixed(2) : p.toFixed(4));

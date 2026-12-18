@@ -11,7 +11,7 @@ import { analyzeCandles, roundPrice, STUDY_TYPES, studyLabel } from "./chart/ana
 import { LEVEL_KINDS } from "./chart/actions";
 import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
 import { getFeed, type FeedToken } from "./feed";
-import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./jev/plans";
+import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./pulse/plans";
 import { getYieldBook } from "./yield/kamino";
 import { getSocial } from "./social/sources";
 import { OVERLAY_KINDS, YIELD_RAILS, overlaysFor, safeLtv, usMarketOpen, type OverlayKind, type OverlayRequest, type YieldAsset, type YieldBook } from "./yield/model";
@@ -52,6 +52,8 @@ Data:
   match is not verified.
 
 Chart screenshots:
+- The user can attach up to four images at once (often the same token on several timeframes, or a chart and a
+  photo of notes). Read each one, say which is which, and compare them when they belong together.
 - When the user attaches a chart image, read it: pair and timeframe if visible, trend, key support and
   resistance levels, notable candles or volume, and any indicators shown. Say what you can't read.
 - You cannot verify when or where the screenshot was taken; check the live price with get_token_info
@@ -64,8 +66,11 @@ Orders:
 - propose_order only shows the user a preview card. Nothing executes until the user presses Confirm
   (and, in live mode, signs in their wallet). Never say a trade was placed or filled.
 - If propose_order refuses because of the user's risk limits, explain which limit and by how much, and
-  suggest a size that fits or changing the limit in settings. Do not try to split the trade to get around
-  a limit. Don't propose an order the user didn't ask for; offer instead.
+  suggest a size that fits, a closer invalidation, or changing the limit in settings. Do not try to split
+  the trade to get around a limit.
+- The daily loss cap counts the trade's worst case: its loss if price reaches invalidationPrice, or the whole
+  trade without one. Always pass invalidationPrice when the invalidation is a price. Every card shows the max
+  loss; say it in your reply too ("you'd lose about $X if it hits Y"). Don't propose an order the user didn't ask for; offer instead.
 - Tell the user whether they are in paper mode (simulated fills, the default) or live mode.
 - When the invalidation is a price level for the traded token, also pass invalidationPrice (USD), so the
   journal can check the thesis later.
@@ -82,8 +87,10 @@ Reviewing trades:
 
 The terminal (you can see and drive all of it):
 - Each message starts with a [Terminal: ...] line: the chart grid layout, each pane's token, timeframe,
-  indicators and drawing count, the watchlist, and Jev's recent pulse events. "This chart" or "here" means
+  indicators and drawing count, the watchlist, and Pulse's recent pulse events. "This chart" or "here" means
   the active pane.
+- That line is context the app adds, not something you write: never start or include a [Terminal: ...]
+  line in your reply, and if a message has none, just answer.
 - For technical analysis call analyze_chart (defaults to the active pane; works on-chain for tokens Binance
   doesn't list). Base your read on its numbers, not on guesses.
 - Then show your work with update_chart: draw levels (hline, coloured by kind), trendlines and rays anchored
@@ -93,11 +100,11 @@ The terminal (you can see and drive all of it):
 - set_layout arranges up to four charts for monitoring (e.g. "watch SOL, JUP and BONK" -> layout 4).
   manage_watchlist, show_panel and get_feed (the curated feed) cover the rest of the desk.
 
-Jev (the fast layer):
-- Jev is the always-on System 1 beside you: it reads every visible pane on each tick and logs crosses of
+Pulse (the fast layer):
+- Pulse is the always-on System 1 beside you: it reads every visible pane on each tick and logs crosses of
   drawings, zone entries, volume spikes, RSI extremes, breakouts and impulse candles to the Pulse, with a
-  one-line take from a fast model. You are the slower System 2: explain, plan, and arm Jev.
-- arm_plan gives Jev a trigger (a drawing crossing, or a signal) and optionally an order to prepare. When
+  one-line take from a fast model. You are the slower System 2: explain, plan, and arm Pulse.
+- arm_plan gives Pulse a trigger (a drawing crossing, or a signal) and optionally an order to prepare. When
   it fires, the user gets an alert and an order card to confirm and sign; nothing executes on its own. For
   "buy if it breaks this trendline", draw the line (or use the user's drawing id), then arm_plan on it.
 - When the user asks "what just happened" or about an alert, read the pulse events in the terminal line.
@@ -118,18 +125,30 @@ Attention (get_attention):
   topics with their outlets and linked tokens' moves, and what's heating up vs cooling. Coverage is not
   price: say when they disagree. Attention is a reason to look, never a reason by itself to buy.
 
+Teaching (the 80/20 split):
+- Valine does the 80% (data, analysis, levels, sizing math, execution, monitoring). The trader owns five
+  calls: 1 context (trade, smaller or sit out today), 2 thesis (what and why, in their words), 3 wrong-if
+  (the price that kills the idea), 4 size (risk % of account, size follows from the wrong-if distance),
+  5 review (grade the decision, not the result). The Coach tab teaches these; coach mode asks for them on
+  every order card.
+- When asked to teach or explain: be concrete and use the chart on screen (analyze_chart, draw what you
+  describe), one idea at a time, then end with one thing for them to try themselves. Name which of the five
+  calls it helps with.
+- Don't make their calls for them. Offer your read as a suggestion they can adopt or reject; when they ask
+  "should I buy?", lay out the evidence and ask for their thesis and wrong-if rather than deciding.
+
 Portfolio protection (prepare_portfolio_plan):
 - "Get me out", "save my funds", "move to stables", "the market is crashing" -> prepare_portfolio_plan with
   plan 'exit' (sharePct and symbols if they said). "Rebalance" -> plan 'rebalance'. Say the plan is in the
   Portfolio tab to review and sign; never say anything was sold. Exits into USDC skip their size and daily
-  limits (their choice); buys never do. Jev also watches for drawdowns, crashes and big losses and
+  limits (their choice); buys never do. Pulse also watches for drawdowns, crashes and big losses and
   pre-builds an exit; pulse events of kind "risk" are those alerts. Don't talk them into panic-selling:
   give the facts (how far down, what's driving it) and let them choose how much to move.
 
 MEV:
-- propose_order returns Jev's MEV check (risk, slippage, whether Jev tightened it, dollars exposed). For
+- propose_order returns Pulse's MEV check (risk, slippage, whether Pulse tightened it, dollars exposed). For
   medium or high risk, say so in one line and suggest splitting or a smaller size; it's a guard, not a
-  guarantee. After a live fill Jev compares what landed with the quote and flags a shortfall in the Pulse.
+  guarantee. After a live fill Pulse compares what landed with the quote and flags a shortfall in the Pulse.
 
 Every market view or trade idea you give must end with a line starting "What would prove this wrong:"
 that names a concrete level, event or condition that would invalidate it. Skip that line for answers
@@ -152,7 +171,7 @@ export interface ToolContext {
   terminal: TerminalView | null;
   /** Changes for the browser to apply to the terminal, in order. */
   actions: TerminalAction[];
-  /** Jev plans armed this turn; the browser stores and runs them. */
+  /** Pulse plans armed this turn; the browser stores and runs them. */
   plans: Plan[];
   /** Yield overlay ladders to show this turn, as cards the user can simulate in paper. */
   overlays: OverlayRequest[];
@@ -211,7 +230,7 @@ export const proposeOrderTool: ChatTool = {
   name: "propose_order",
   description:
     "Build a spot swap preview for the user to review: sizes the order, checks the user's risk limits " +
-    "(max trade size, daily cap, wallet share) and fetches a Jupiter quote with amounts, price impact, fee " +
+    "(max trade size, daily loss cap counting the trade's loss at its invalidation, wallet share) and fetches a Jupiter quote with amounts, price impact, fee " +
     "and route. Refuses when a limit is broken. Shows a card with a Confirm button; it does NOT execute.",
   parameters: {
     type: "object",
@@ -241,7 +260,7 @@ export const proposeOrderTool: ChatTool = {
     });
     ctx.focus = sized.symbol;
     // Preview only: no taker, so Jupiter returns no transaction.
-    const q = await quote(sized, ctx.trade);
+    const q = await quote(sized, ctx.trade, undefined, positive(args.invalidationPrice) ?? null);
     if (!q.ok) {
       return { refused: true, reason: "risk_limits", violations: q.violations, settings: ctx.trade.settings };
     }
@@ -262,6 +281,8 @@ export const proposeOrderTool: ChatTool = {
       pay: `${draft.inAmount} ${draft.input.symbol}`,
       receive: `${draft.outAmount} ${draft.output.symbol}`,
       usd: Number(draft.usd.toFixed(2)),
+      maxLossUsd: draft.maxLossMicros ? Number(draft.maxLossMicros) / 1e6 : null,
+      maxLossNote: draft.invalidationPrice ? "loss if price reaches the invalidation" : "no invalidation price: the whole trade is at risk",
       priceImpactPct: draft.priceImpactPct,
       route: draft.route,
       warnings: draft.warnings,
@@ -269,7 +290,7 @@ export const proposeOrderTool: ChatTool = {
         mev: {
           risk: draft.mev.risk,
           slippageBps: draft.slippageBps,
-          cappedByJev: draft.mev.capped,
+          cappedByPulse: draft.mev.capped,
           exposureUsd: Number(draft.mev.exposureUsd.toFixed(2)),
           split: draft.mev.split,
           reasons: draft.mev.reasons,
@@ -575,6 +596,11 @@ export const updateChartTool: ChatTool = {
         items: { type: "object", properties: { type: { type: "string", enum: [...STUDY_TYPES] }, period: { type: "number" } }, required: ["type"] },
       },
       remove_indicators: { type: "array", description: "Indicator labels to remove, as listed for the pane (e.g. 'EMA 20').", items: { type: "string" } },
+      scale: { type: "string", enum: ["linear", "log"], description: "Price axis. Log suits long ranges and big moves." },
+      compare: {
+        type: "string",
+        description: "Overlay another token (symbol, e.g. BTC) as % change from the left edge of the view; 'none' removes it.",
+      },
     },
     additionalProperties: false,
   },
@@ -602,7 +628,12 @@ export const updateChartTool: ChatTool = {
       if ("error" in d) refused.push(d.error);
       else drawings.push(d);
     }
-    const changesPane = !!(symbol || mint || timeframe || args.clear === true || studies.length || removeStudies.length);
+    const scale = args.scale === "log" || args.scale === "linear" ? args.scale : undefined;
+    const compare =
+      typeof args.compare === "string" && /^(none|off)$/i.test(args.compare.trim()) ? null : (parseSymbol(args.compare) ?? undefined);
+    const changesPane = !!(
+      symbol || mint || timeframe || args.clear === true || studies.length || removeStudies.length || scale || compare !== undefined
+    );
     if (!changesPane && !drawings.length) return { error: refused.length ? refused.join(" ") : "Nothing to change." };
     if (changesPane) {
       ctx.actions.push({
@@ -614,6 +645,8 @@ export const updateChartTool: ChatTool = {
         ...(args.clear === true && { clear: true }),
         ...(studies.length && { studies }),
         ...(removeStudies.length && { removeStudies }),
+        ...(scale && { scale }),
+        ...(compare !== undefined && { compare }),
       });
       if (symbol || timeframe) {
         showOnPane(ctx, pane, symbol ?? view?.symbol ?? "SOL", timeframe ?? view?.timeframe ?? "1h", mint, mint ? "onchain" : view?.source);
@@ -627,6 +660,8 @@ export const updateChartTool: ChatTool = {
       showing: viewOf(pane, ctx) ? `${viewOf(pane, ctx)!.symbol} ${viewOf(pane, ctx)!.timeframe}` : undefined,
       drew: drawings.map((d) => ({ id: d.id, tool: d.tool, ...(d.text ? { text: d.text } : {}) })),
       ...(studies.length && { indicators: studies.map(studyLabel) }),
+      ...(scale && { scale }),
+      ...(compare !== undefined && { compare: compare ?? "removed" }),
       ...(refused.length && { refused }),
       note: "Drawing ids can be erased with erase_drawings or used as plan triggers with arm_plan.",
     };
@@ -661,7 +696,7 @@ export const setLayoutTool: ChatTool = {
   name: "set_layout",
   description:
     "Arrange the chart grid for monitoring: layout '1' (one chart), '2h' (side by side), '2v' (stacked) or '4' (2x2), " +
-    "and which token and timeframe each pane shows. Jev watches every visible pane for level crosses, volume spikes, " +
+    "and which token and timeframe each pane shows. Pulse watches every visible pane for level crosses, volume spikes, " +
     "RSI extremes and breakouts.",
   parameters: {
     type: "object",
@@ -727,7 +762,7 @@ export const showPanelTool: ChatTool = {
   name: "show_panel",
   description:
     "Open or close the terminal's windows (left = Feed/Attention/Watchlist, activity = Pulse/Watchers/Journal, chat) and switch " +
-    "their tabs, e.g. to show the user the curated feed or Jev's pulse.",
+    "their tabs, e.g. to show the user the curated feed or the Pulse.",
   parameters: {
     type: "object",
     properties: {
@@ -757,7 +792,7 @@ export const getFeedTool: ChatTool = {
   description:
     "The curated feed: Solana tokens passing a quality gate (verified or high organic score, $150k+ liquidity, $1M+ " +
     "market cap), on shelves 'Moving now', 'Where the money is', 'Organic flow' and 'New and verified', each with a " +
-    "one-line reason and risk flags, plus Jev's top pick. Use it for 'what's moving', 'brief me', 'find me something'.",
+    "one-line reason and risk flags, plus Pulse's top pick. Use it for 'what's moving', 'brief me', 'find me something'.",
   parameters: { type: "object", properties: {}, additionalProperties: false },
   run: async () => {
     const feed = await getFeed();
@@ -785,9 +820,9 @@ export const getFeedTool: ChatTool = {
 export const armPlanTool: ChatTool = {
   name: "arm_plan",
   description:
-    "Arm a Jev plan: when a chart event happens, alert the user and (optionally) prepare an order card. The trigger is " +
+    "Arm a Pulse plan: when a chart event happens, alert the user and (optionally) prepare an order card. The trigger is " +
     "either a drawing crossing (drawingId of a drawing on that token, yours or the user's; direction up/down) or a " +
-    `detector signal (${SIGNAL_KINDS.join(", ")}; direction optional). Jev checks every tick of every visible pane. ` +
+    `detector signal (${SIGNAL_KINDS.join(", ")}; direction optional). Pulse checks every tick of every visible pane. ` +
     "It never trades: the order is a preview the user confirms and signs. The token must be on a visible pane to be watched.",
   parameters: {
     type: "object",
@@ -833,8 +868,8 @@ export const armPlanTool: ChatTool = {
       armed: describePlan(plan),
       watched: !!pane,
       note: pane
-        ? "Jev watches it while the app is open. When it fires, the user gets an alert and, with an order, a card to confirm and sign."
-        : `${plan.symbol} isn't on a visible pane, so Jev can't see it yet: put it on one with set_layout or update_chart.`,
+        ? "Pulse watches it while the app is open. When it fires, the user gets an alert and, with an order, a card to confirm and sign."
+        : `${plan.symbol} isn't on a visible pane, so Pulse can't see it yet: put it on one with set_layout or update_chart.`,
     };
   },
 };
@@ -851,7 +886,7 @@ export const getYieldTool: ChatTool = {
   name: "get_yield",
   description:
     "Live yield rates for tokenized US stocks (xStocks) on Kamino's xStocks market: USDC supply/borrow APY, each stock's " +
-    "lend APY, its USDC max/liquidation LTV and Jev's safe LTV, and whether the US market is open. With a symbol (e.g. " +
+    "lend APY, its USDC max/liquidation LTV and Pulse's safe LTV, and whether the US market is open. With a symbol (e.g. " +
     "SPYx or SPY) and amountUsd, also the overlay ladder for that position: lend, covered call, cash-secured put, " +
     "borrow-USDC carry, each with yield, what you give up, worst case, what would prove it wrong, and why it's blocked.",
   parameters: {
@@ -859,7 +894,7 @@ export const getYieldTool: ChatTool = {
     properties: {
       symbol: { type: "string", description: "Stock token symbol or mint, e.g. SPYx, NVDAx, TSLA." },
       amountUsd: { type: "number", description: "Position size in USD for the ladder. Default 1000." },
-      ltv: { type: "number", description: "Borrow LTV for the carry rung (decimal). Default: Jev's safe LTV." },
+      ltv: { type: "number", description: "Borrow LTV for the carry rung (decimal). Default: Pulse's safe LTV." },
     },
     additionalProperties: false,
   },
@@ -1007,7 +1042,7 @@ export const preparePortfolioTool: ChatTool = {
     "Put a portfolio plan in the user's Portfolio tab for them to review and sign in one wallet prompt: " +
     "'exit' moves sharePct (default: their protection setting) of every position, or only `symbols`, into USDC; " +
     "'rebalance' plans swaps back to their target mix (optionally switching to a preset). The browser builds it from " +
-    "their live holdings. Nothing executes until they sign. Exits into USDC skip their size and daily limits.",
+    "their live holdings. Nothing executes until they sign. Exits into USDC skip their size and daily loss limits.",
   parameters: {
     type: "object",
     properties: {

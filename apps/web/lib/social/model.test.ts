@@ -67,11 +67,11 @@ test("confidence comes from evidence; options are sized from the user's habits a
   const rel = relevance(topic!, profile);
   assert.ok(rel.score > 0.3 && rel.why.length === 2);
 
-  const starter = optionsFor(topic!, conf, profile, { value: 50, label: "Neutral", history: [] }).find((o) => o.kind === "starter")!;
-  assert.match(starter.label, /\$50 of BONK \(paper\)/, "high confidence: usual size, capped at the max");
-  const fearful = optionsFor(topic!, conf, profile, { value: 8, label: "Extreme Fear", history: [] }).find((o) => o.kind === "starter")!;
-  assert.match(fearful.label, /\$30 of BONK/, "extreme sentiment halves it");
+  const opts = optionsFor(topic!, conf, profile, { value: 8, label: "Extreme Fear", history: [] });
+  assert.deepEqual(opts.map((o) => o.kind), ["research", "watch", "plan", "wait"]);
+  assert.ok(opts.every((o) => !/^(Buy|Sell) \$/.test(o.prompt)), "sentiment never becomes an order");
+  assert.match(opts.find((o) => o.kind === "plan")!.prompt, /Don't propose an order until I give them/);
   const low = optionsFor(topic!, { level: "low", score: 0, reasons: [] }, profile, null);
-  assert.ok(!low.some((o) => o.kind === "starter"), "no starter on low confidence");
+  assert.ok(!low.some((o) => o.kind === "plan"), "no plan prompt on low confidence");
   assert.equal(low.at(-1)!.kind, "wait");
 });

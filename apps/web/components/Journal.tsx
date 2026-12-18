@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { reviewTrade, type Verdict } from "@valine/risk";
+import type { TradeReview } from "@/lib/coach/process";
 import type { JournalEntry } from "@/lib/order-types";
 import { useTrading } from "./trading";
 import { useWatchers } from "./watchers";
@@ -41,6 +43,63 @@ function Review({ e, mark }: { e: JournalEntry; mark: number | undefined }) {
   );
 }
 
+/** Call 5, the trader's own review: grade the decision, not the result. */
+function SelfReview({ e }: { e: JournalEntry }) {
+  const { updateEntry } = useTrading();
+  const [open, setOpen] = useState(false);
+  const [thesis, setThesis] = useState<TradeReview["thesis"] | null>(null);
+  const [followed, setFollowed] = useState<boolean | null>(null);
+  const [lesson, setLesson] = useState("");
+  if (e.review) {
+    return (
+      <p className="journal-review">
+        <span className="label">Your review</span> thesis {e.review.thesis === "early" ? "too early to tell" : e.review.thesis} ·{" "}
+        {e.review.followed ? "followed the plan" : "broke the plan"}
+        {e.review.lesson && <> · &ldquo;{e.review.lesson}&rdquo;</>}
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <button type="button" className="link journal-review-open" onClick={() => setOpen(true)}>
+        Review this trade (call 5)
+      </button>
+    );
+  }
+  const ready = thesis !== null && followed !== null;
+  return (
+    <div className="journal-review-form">
+      <span className="coach-q">Was the thesis right?</span>
+      <span className="coach-seg">
+        {(["right", "wrong", "early"] as const).map((t) => (
+          <button key={t} type="button" className={thesis === t ? "on" : ""} onClick={() => setThesis(t)}>
+            {t === "early" ? "too early" : t}
+          </button>
+        ))}
+      </span>
+      <span className="coach-q">Did you follow your plan (size, wrong-if)?</span>
+      <span className="coach-seg">
+        <button type="button" className={followed === true ? "on" : ""} onClick={() => setFollowed(true)}>
+          yes
+        </button>
+        <button type="button" className={followed === false ? "on" : ""} onClick={() => setFollowed(false)}>
+          no
+        </button>
+      </span>
+      <input value={lesson} onChange={(ev) => setLesson(ev.target.value)} maxLength={200} placeholder="One lesson (optional)" />
+      <button
+        type="button"
+        className="tool-button"
+        disabled={!ready}
+        onClick={() => updateEntry(e.id, { review: { thesis: thesis!, followed: followed!, lesson: lesson.trim(), at: Date.now() } })}
+      >
+        Save review
+      </button>
+      <p className="muted">Grade the decision, not the result: a loss that followed the plan is a good trade.</p>
+    </div>
+  );
+}
+
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? 4 : 8 });
 
 /** The local trade journal: every confirmed order with its "why" note. */
@@ -70,6 +129,13 @@ export function Journal() {
               </div>
               <Review e={e} mark={e.mint ? marks[e.mint] : undefined} />
               {e.why && <p className="journal-why">{e.why}</p>}
+              {e.coach && (
+                <p className="muted journal-coach">
+                  Your calls: {e.coach.context === "smaller" ? "traded smaller" : "traded"} · {e.coach.ownThesis ? "own thesis" : "adopted thesis"} · risked{" "}
+                  {e.coach.riskPct}%{e.coach.plannedUsd ? ` (plan $${e.coach.plannedUsd.toFixed(0)}, traded $${e.usd.toFixed(0)})` : ""}
+                </p>
+              )}
+              {e.status === "filled" && e.side === "buy" && <SelfReview e={e} />}
               {e.status === "failed" && <p className="order-error">Failed: {e.error}</p>}
               {e.signature && (
                 <a href={`https://solscan.io/tx/${e.signature}`} target="_blank" rel="noreferrer">

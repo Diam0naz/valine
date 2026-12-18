@@ -16,7 +16,7 @@ test("US market hours in New York time, weekends closed", () => {
   assert.equal(usMarketOpen(SAT), false);
 });
 
-test("liquidation price and Jev's safe LTV", () => {
+test("liquidation price and Pulse's safe LTV", () => {
   assert.equal(liquidationPrice(100, 0.375, 0.75), 50);
   assert.equal(safeLtv(SPY), 0.375);
   assert.equal(safeLtv({ usdcMaxLtv: 0.3, usdcLiquidationLtv: 0.9 }), 0.3, "never above the market max");

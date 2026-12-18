@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { applyMention, completeSlash, filterMentions, mentionAt, type Mention, type SlashCommand } from "@/lib/terminal/commands";
 import { chartKey } from "@/lib/terminal/model";
@@ -15,9 +16,8 @@ let feedLoading = false;
 function loadFeedSymbols(onDone: () => void) {
   if (feedLoading || feedSymbols.length) return;
   feedLoading = true;
-  fetch("/api/feed")
-    .then((r) => r.json() as Promise<{ shelves?: { tokens: { symbol: string }[] }[] }>)
-    .then((d) => {
+  cachedJson<{ shelves?: { tokens: { symbol: string }[] }[] }>("/api/feed", { source: "Feed" })
+    .then(({ data: d }) => {
       feedSymbols = [...new Set((d.shelves ?? []).flatMap((s) => s.tokens.map((t) => t.symbol)))];
       onDone();
     })
@@ -260,7 +260,7 @@ export function ChatInput({
         </ul>
       )}
       <div className="chat-box">
-        <button type="button" className="attach" onClick={onAttach} disabled={busy} title="Attach an image">
+        <button type="button" className="attach" onClick={onAttach} disabled={busy} title="Add images: drop, browse, paste or snapshot">
           +
         </button>
         <button type="button" className="attach" onClick={onSnap} disabled={busy} title="Attach the active chart (/snap)">

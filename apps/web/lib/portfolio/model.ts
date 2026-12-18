@@ -1,5 +1,5 @@
 // Portfolio protection and rebalancing. Pure: holdings in, plans and alerts out. Nothing here
-// trades: a plan becomes a batch of quotes the user signs at once (one wallet prompt), and Jev's
+// trades: a plan becomes a batch of quotes the user signs at once (one wallet prompt), and Pulse's
 // danger checks only alert and pre-build the exit. Shared by the browser and the tests.
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -24,8 +24,12 @@ const MAJORS = new Set(["JUP", "JTO", "PYTH", "RAY", "WBTC", "CBBTC", "WETH", "E
 export interface Holding {
   mint: string;
   symbol: string;
+  /** Display only. */
   amount: number;
   usd: number;
+  /** Exact balance in raw units (integer string) and the token's decimals, when known. */
+  raw?: string;
+  decimals?: number;
 }
 
 export function bucketOf(h: Pick<Holding, "mint" | "symbol">, stockMints: ReadonlySet<string> = new Set()): Bucket {
@@ -72,8 +76,10 @@ export interface Leg {
   mint: string;
   symbol: string;
   usd: number;
-  /** sells: tokens to sell */
+  /** sells: tokens to sell (display) */
   amount?: number;
+  /** sells: exact raw units to sell, when the holding's raw balance is known */
+  amountRaw?: string;
   reason: string;
 }
 
@@ -86,9 +92,26 @@ export interface Plan {
 const usd = (x: number) => `$${x.toFixed(x >= 100 ? 0 : 2)}`;
 
 /** Sell `usdWanted` from a holding, as a token amount, keeping the SOL gas reserve. */
+/** SOL kept back on exits, in lamports. */
+const SOL_GAS_RESERVE_RAW = 20_000_000n;
+
+/**
+ * Sell `usdWanted` worth of a holding, keeping the SOL gas reserve. With the raw balance known, the
+ * amount is exact integer units (the share is taken in basis points); otherwise a display estimate.
+ */
 function sellLeg(h: Holding, usdWanted: number, reason: string): Leg | null {
   const price = h.amount > 0 ? h.usd / h.amount : 0;
-  if (price <= 0) return null;
+  if (price <= 0 || !(usdWanted > 0)) return null;
+  if (h.raw && h.decimals !== undefined && /^\d+$/.test(h.raw)) {
+    const balance = BigInt(h.raw);
+    const sellable = h.mint === SOL_MINT ? (balance > SOL_GAS_RESERVE_RAW ? balance - SOL_GAS_RESERVE_RAW : 0n) : balance;
+    const bps = BigInt(Math.min(10_000, Math.floor((usdWanted / h.usd) * 10_000)));
+    let raw = (balance * bps) / 10_000n;
+    if (raw > sellable) raw = sellable;
+    if (raw <= 0n) return null;
+    const amount = Number(raw) / 10 ** h.decimals;
+    return { side: "sell", mint: h.mint, symbol: h.symbol, usd: amount * price, amount, amountRaw: raw.toString(), reason };
+  }
   const sellable = h.mint === SOL_MINT ? Math.max(0, h.amount - SOL_GAS_RESERVE) : h.amount;
   const amount = Math.min(sellable, usdWanted / price);
   if (amount <= 0) return null;
@@ -288,18 +311,33 @@ export function entries(
 
 /** Paper positions from the journal: net tokens per mint from paper fills. */
 export function paperHoldings(
-  journal: { mode: string; status: string; input: { mint: string; symbol: string }; output: { mint: string; symbol: string }; inAmount: number; outAmount: number }[],
-): { mint: string; symbol: string; amount: number }[] {
-  const net = new Map<string, { symbol: string; amount: number }>();
+  journal: {
+    mode: string;
+    status: string;
+    input: { mint: string; symbol: string; decimals?: number };
+    output: { mint: string; symbol: string; decimals?: number };
+    inAmount: number;
+    outAmount: number;
+    inRaw?: string;
+    outRaw?: string;
+  }[],
+): { mint: string; symbol: string; amount: number; raw?: string; decimals?: number }[] {
+  // Raw units are summed exactly while every fill of a token carries them; one older entry without
+  // them drops that token back to the display amount.
+  const net = new Map<string, { symbol: string; amount: number; raw: bigint | null; decimals?: number }>();
+  const add = (t: { mint: string; symbol: string; decimals?: number }, amount: number, raw: string | undefined, sign: 1 | -1) => {
+    const v = net.get(t.mint) ?? { symbol: t.symbol, amount: 0, raw: 0n, decimals: t.decimals };
+    v.amount += sign * amount;
+    v.raw = v.raw !== null && raw && /^\d+$/.test(raw) && t.decimals !== undefined ? v.raw + BigInt(sign) * BigInt(raw) : null;
+    net.set(t.mint, v);
+  };
   for (const e of journal) {
     if (e.mode !== "paper" || e.status !== "filled") continue;
-    const o = net.get(e.output.mint) ?? { symbol: e.output.symbol, amount: 0 };
-    o.amount += e.outAmount;
-    net.set(e.output.mint, o);
-    const i = net.get(e.input.mint) ?? { symbol: e.input.symbol, amount: 0 };
-    i.amount -= e.inAmount;
-    net.set(e.input.mint, i);
+    add(e.output, e.outAmount, e.outRaw, 1);
+    add(e.input, e.inAmount, e.inRaw, -1);
   }
   // Paper buys are paid from an imaginary USDC account, so its balance can go negative: drop it.
-  return [...net].filter(([, v]) => v.amount > 1e-9).map(([mint, v]) => ({ mint, symbol: v.symbol, amount: v.amount }));
+  return [...net]
+    .filter(([, v]) => v.amount > 1e-9 && (v.raw === null || v.raw > 0n))
+    .map(([mint, v]) => ({ mint, symbol: v.symbol, amount: v.amount, ...(v.raw !== null && v.decimals !== undefined && { raw: v.raw.toString(), decimals: v.decimals }) }));
 }

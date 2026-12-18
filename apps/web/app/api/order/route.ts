@@ -16,6 +16,7 @@ export async function POST(req: Request) {
     outputMint?: unknown;
     amountRaw?: unknown;
     trade?: unknown;
+    wrongIf?: unknown;
   } | null;
   const { inputMint, outputMint, amountRaw } = body ?? {};
   if (
@@ -33,7 +34,8 @@ export async function POST(req: Request) {
   try {
     // Decimals and symbols come from Jupiter, not from the browser.
     const [input, output] = await Promise.all([tokenRefForMint(inputMint), tokenRefForMint(outputMint)]);
-    const q = await quote({ input, output, amountRaw }, trade, trade.paper ? undefined : trade.taker!);
+    const wrongIf = typeof body?.wrongIf === "number" && Number.isFinite(body.wrongIf) && body.wrongIf > 0 ? body.wrongIf : null;
+    const q = await quote({ input, output, amountRaw }, trade, trade.paper ? undefined : trade.taker!, wrongIf);
     if (!q.ok) return Response.json({ refused: true, violations: q.violations }, { status: 422 });
     return Response.json({
       preview: q.preview,

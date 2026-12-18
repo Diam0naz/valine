@@ -73,3 +73,14 @@ test("entry prices and paper positions from the journal", () => {
   assert.deepEqual(entries(j, "paper"), { [BONK]: 2e-5 });
   assert.deepEqual(paperHoldings(j), [{ mint: BONK, symbol: "BONK", amount: 5e5 }], "paper USDC went negative and is dropped");
 });
+
+test("exits use exact raw units when the balance is known", () => {
+  const withRaw: Holding[] = [
+    { mint: SOL_MINT, symbol: "SOL", amount: 10, usd: 500, raw: "10000000000", decimals: 9 },
+    { mint: BONK, symbol: "BONK", amount: 1e8, usd: 400, raw: "10000000000000", decimals: 5 },
+  ];
+  const half = exitPlan(withRaw, 50);
+  assert.equal(half.legs.find((l) => l.symbol === "BONK")!.amountRaw, "5000000000000");
+  assert.equal(half.legs.find((l) => l.symbol === "SOL")!.amountRaw, "5000000000");
+  assert.equal(exitPlan(withRaw, 100).legs[0]!.amountRaw, "9980000000", "all SOL but the 0.02 gas reserve");
+});

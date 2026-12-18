@@ -93,15 +93,15 @@ const declarations: FunctionDeclaration[] = TOOLS.map((t) => ({
 /** Answers with Gemini. Throws on API errors and on blocked or empty replies. */
 export async function runGemini(
   turns: ChatTurn[],
-  image: ChatImage | undefined,
+  images: ChatImage[],
   ctx: ToolContext,
 ): Promise<{ reply: string; model: string }> {
   const ai = gemini();
   const contents: Content[] = turns.map((t, i) => ({
     role: t.role === "assistant" ? "model" : "user",
     parts:
-      image && i === turns.length - 1
-        ? [{ inlineData: { mimeType: image.mimeType, data: image.data } }, { text: t.content }]
+      images.length && i === turns.length - 1
+        ? [...images.map((im) => ({ inlineData: { mimeType: im.mimeType, data: im.data } })), { text: t.content }]
         : [{ text: t.content }],
   }));
   const pinned: { model: string | null } = { model: null };

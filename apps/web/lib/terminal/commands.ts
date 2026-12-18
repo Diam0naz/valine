@@ -1,5 +1,5 @@
 // The chat input's grammar: slash commands and @/$ mentions. Pure: the browser runs the result.
-// Some commands act on the terminal directly (no model call): /chart, /tf, /layout, /jev, /clear,
+// Some commands act on the terminal directly (no model call): /chart, /tf, /layout, /pulse, /clear,
 // /snap, /help. The rest expand into a plain-language prompt for the agent, so what's sent is
 // readable in the log and the agent's tools do the work (it still never trades: orders are cards).
 import { TIMEFRAMES, type Timeframe } from "../chart/types.ts";
@@ -13,20 +13,21 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "analyze", usage: "/analyze [SYMBOL]", hint: "Technical read of the active chart (or SYMBOL), drawn on it" },
-  { name: "brief", usage: "/brief", hint: "What's moving in the feed and Jev's pulse" },
+  { name: "brief", usage: "/brief", hint: "What's moving in the feed and the Pulse" },
   { name: "chart", usage: "/chart SYMBOL", hint: "Show a token on the active pane" },
   { name: "tf", usage: "/tf 15m", hint: `Timeframe of the active pane (${TIMEFRAMES.join(" ")})` },
   { name: "layout", usage: "/layout 4 [SOL JUP …]", hint: "Chart grid: 1, 2h, 2v or 4, optionally with tokens" },
   { name: "buy", usage: "/buy $20 SOL", hint: "Order card to buy (you confirm and sign)" },
   { name: "sell", usage: "/sell 50% JUP", hint: "Order card to sell (you confirm and sign)" },
   { name: "watch", usage: "/watch SOL < 180", hint: "Alert when price crosses a level" },
-  { name: "plan", usage: "/plan buy $20 if SOL breaks my trendline", hint: "Arm Jev with a trigger and an order" },
+  { name: "plan", usage: "/plan buy $20 if SOL breaks my trendline", hint: "Arm Pulse with a trigger and an order" },
   { name: "yield", usage: "/yield [SPYx] [$1000]", hint: "Yield layer: rates, or the overlay ladder for a stock" },
   { name: "review", usage: "/review", hint: "How my trades are doing vs their thesis" },
   { name: "exit", usage: "/exit [50] [BONK …]", hint: "Move a share of positions to USDC: review, then one signature" },
   { name: "rebalance", usage: "/rebalance [defensive|balanced|aggressive]", hint: "Plan trades back to your target mix" },
+  { name: "learn", usage: "/learn [topic]", hint: "The coach: your 20% process, drills and lessons; or ask to be taught a topic" },
   { name: "snap", usage: "/snap", hint: "Attach a picture of the active chart" },
-  { name: "jev", usage: "/jev on|off", hint: "Turn Jev's live watch on or off" },
+  { name: "pulse", usage: "/pulse on|off", hint: "Turn the Pulse live watch on or off" },
   { name: "clear", usage: "/clear", hint: "Clear the conversation" },
   { name: "help", usage: "/help", hint: "List commands" },
 ];
@@ -35,7 +36,7 @@ export type CommandResult =
   | { kind: "prompt"; text: string }
   | { kind: "actions"; actions: TerminalAction[]; note: string }
   | { kind: "local"; op: "clear" | "help" | "snap"; text?: string }
-  | { kind: "jev"; on: boolean }
+  | { kind: "pulse"; on: boolean }
   | { kind: "error"; text: string };
 
 /** Slash commands matching what's typed so far ("/an" -> analyze), while the name is still being typed. */
@@ -65,7 +66,7 @@ export function runCommand(text: string, ctx: { activePane: number; activeSymbol
     case "analyze":
       return { kind: "prompt", text: `Do technical analysis on ${words[0] ? words[0].toUpperCase() : here} and draw it.${words.length > 1 ? ` ${words.slice(1).join(" ")}` : ""}` };
     case "brief":
-      return { kind: "prompt", text: `Brief me: what's moving in the feed, and is there anything in Jev's pulse I should act on?${arg ? ` Focus: ${arg}` : ""}` };
+      return { kind: "prompt", text: `Brief me: what's moving in the feed, and is there anything in the Pulse I should act on?${arg ? ` Focus: ${arg}` : ""}` };
     case "review":
       return { kind: "prompt", text: "Review my trades." };
     case "chart": {
@@ -111,7 +112,7 @@ export function runCommand(text: string, ctx: { activePane: number; activeSymbol
       return { kind: "prompt", text: `Tell me if ${w[1]!.toUpperCase()} ${dir} $${w[3]}${w[4]!.trim() ? `, ${w[4]!.trim()}` : ""}` };
     }
     case "plan":
-      return arg ? { kind: "prompt", text: `Arm a Jev plan: ${arg}` } : { kind: "error", text: "Usage: /plan buy $20 if SOL breaks my trendline" };
+      return arg ? { kind: "prompt", text: `Arm a Pulse plan: ${arg}` } : { kind: "error", text: "Usage: /plan buy $20 if SOL breaks my trendline" };
     case "yield": {
       const amount = words.find(money);
       const sym = words.find((w) => w !== amount);
@@ -141,12 +142,16 @@ export function runCommand(text: string, ctx: { activePane: number; activeSymbol
       if (words[0] && !preset) return { kind: "error", text: "Usage: /rebalance [defensive|balanced|aggressive]" };
       return { kind: "actions", actions: [{ type: "portfolio", plan: "rebalance", ...(preset && { preset }) }], note: "Rebalance plan is in Portfolio to review." };
     }
+    case "learn":
+      return arg
+        ? { kind: "prompt", text: `Teach me ${arg}. Explain it step by step using what's on my screen, then give me one thing to try myself in the app.` }
+        : { kind: "actions", actions: [{ type: "view", open: { activity: true }, activityTab: "coach" }], note: "The coach is open: your five calls, a drill and lessons." };
     case "snap":
       return { kind: "local", op: "snap" };
-    case "jev": {
+    case "pulse": {
       const on = words[0]?.toLowerCase();
-      if (on !== "on" && on !== "off") return { kind: "error", text: "Usage: /jev on|off" };
-      return { kind: "jev", on: on === "on" };
+      if (on !== "on" && on !== "off") return { kind: "error", text: "Usage: /pulse on|off" };
+      return { kind: "pulse", on: on === "on" };
     }
     case "clear":
       return { kind: "local", op: "clear" };

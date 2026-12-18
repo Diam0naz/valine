@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson, savedAt } from "@/lib/offline/fetch";
 import { useCallback, useEffect, useState } from "react";
 import { fmtCompact, fmtPercent, fmtPrice } from "@/lib/chart/format";
 import type { Feed as FeedData, FeedToken } from "@/lib/feed";
@@ -17,14 +18,14 @@ export function Feed() {
   const [feed, setFeed] = useState<FeedData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [staleAt, setStaleAt] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/feed");
-      const data = (await res.json()) as FeedData & { error?: string };
-      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setFeed(data);
+      const r = await cachedJson<FeedData>("/api/feed", { source: "Feed" });
+      setFeed(r.data);
+      setStaleAt(r.stale ? r.at : null);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Feed unavailable");
@@ -43,6 +44,7 @@ export function Feed() {
     <div className="feed">
       <div className="feed-head">
         <span className="label">{feed ? `Updated ${new Date(feed.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Loading"}</span>
+        {staleAt && <span className="stale-note">{savedAt(staleAt)}</span>}
         <button type="button" className="link" onClick={() => void load()} disabled={loading}>
           Refresh
         </button>
@@ -129,7 +131,7 @@ function Icon({ token }: { token: FeedToken }) {
 function Pick({ token }: { token: FeedToken }) {
   return (
     <article className="feed-pick">
-      <span className="label">Jev&rsquo;s pick</span>
+      <span className="label">Pulse&rsquo;s pick</span>
       <div className="pick-row">
         <Icon token={token} />
         <strong className="pick-symbol">{token.symbol}</strong>

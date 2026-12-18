@@ -24,7 +24,7 @@ const EXIT_SHARES = [25, 50, 100];
 
 /**
  * The portfolio: what you hold by bucket against your targets, one-tap moves to USDC, a rebalance
- * plan, and Jev's protection (drawdown, crash, big-loss alerts that pre-build the exit). Every plan
+ * plan, and Pulse's protection (drawdown, crash, big-loss alerts that pre-build the exit). Every plan
  * is a batch you review and sign; nothing sells on its own.
  */
 export function PortfolioPanel() {
@@ -138,7 +138,7 @@ export function PortfolioPanel() {
 
       <section className="pf-section">
         <div className="pf-section-head">
-          <span className="label">Jev protection</span>
+          <span className="label">Pulse protection</span>
           <label className="pf-toggle">
             <input type="checkbox" checked={protectOn} onChange={(e) => setProtectOn(e.target.checked)} /> {protectOn ? "watching" : "off"}
           </label>
@@ -150,7 +150,7 @@ export function PortfolioPanel() {
           <Num label="Prepared exit moves" k="exitSharePct" v={protect} set={setProtect} />
         </div>
         <p className="muted pf-note">
-          On a trigger Jev alerts you and has the exit quoted-ready here; you review and sign. Exits into USDC skip your size and daily
+          On a trigger Pulse alerts you and has the exit quoted-ready here; you review and sign. Exits into USDC skip your size and daily
           limits (max trade ${settings.risk.maxTradeUsd}); buys never do.
         </p>
       </section>
@@ -248,7 +248,7 @@ function Num({ label, k, v, set }: { label: string; k: keyof ProtectSettings; v:
 }
 
 function Spark({ values }: { values: number[] }) {
-  if (values.length < 2) return <div className="pf-spark muted">history builds as Jev watches</div>;
+  if (values.length < 2) return <div className="pf-spark muted">history builds as Pulse watches</div>;
   const lo = Math.min(...values);
   const hi = Math.max(...values);
   const pts = values.map((v, i) => `${(i / (values.length - 1)) * 100},${28 - ((v - lo) / (hi - lo || 1)) * 26 - 1}`).join(" ");

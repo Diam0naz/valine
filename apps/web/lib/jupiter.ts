@@ -1,3 +1,4 @@
+import { knownMint, normSymbol } from "./known-tokens";
 import "server-only";
 
 /**
@@ -95,9 +96,34 @@ function toInfo(t: RawToken): TokenInfo {
   };
 }
 
-export async function searchTokens(query: string): Promise<TokenInfo[]> {
-  const rows = await getJson<RawToken[]>(`/tokens/v2/search?query=${encodeURIComponent(query.trim())}`);
-  return Array.isArray(rows) ? rows.map(toInfo) : [];
+const SEARCH_TTL_MS = 10 * 60_000;
+const searchCache = new Map<string, { at: number; rows: Promise<TokenInfo[]> }>();
+
+/**
+ * Jupiter's token search, cached for ten minutes per query: keyless search is rate-limited, and the
+ * chart, chat and feed ask about the same few tokens over and over. A 429 is retried once.
+ */
+export function searchTokens(query: string): Promise<TokenInfo[]> {
+  const q = query.trim();
+  const hit = searchCache.get(q);
+  if (hit && Date.now() - hit.at < SEARCH_TTL_MS) return hit.rows;
+  const load = async (): Promise<TokenInfo[]> => {
+    const path = `/tokens/v2/search?query=${encodeURIComponent(q)}`;
+    let rows: RawToken[];
+    try {
+      rows = await getJson<RawToken[]>(path);
+    } catch (e) {
+      if (!/HTTP 429/.test(e instanceof Error ? e.message : "")) throw e;
+      await new Promise((r) => setTimeout(r, 1500));
+      rows = await getJson<RawToken[]>(path);
+    }
+    return Array.isArray(rows) ? rows.map(toInfo) : [];
+  };
+  const rows = load();
+  searchCache.set(q, { at: Date.now(), rows });
+  rows.catch(() => searchCache.delete(q));
+  if (searchCache.size > 500) searchCache.delete(searchCache.keys().next().value!);
+  return rows;
 }
 
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -108,12 +134,15 @@ const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
  * so the model can point out look-alikes.
  */
 export async function resolveToken(query: string): Promise<{ token: TokenInfo; others: TokenInfo[] } | null> {
-  const q = query.trim().replace(/^\$/, "");
-  if (!q) return null;
+  const raw = query.trim().replace(/^\$/, "");
+  if (!raw) return null;
+  // Well-known symbols go straight to their checked mint: no look-alikes ("WIF" vs "$WIF").
+  const q = knownMint(raw) ?? raw;
   const all = await searchTokens(q);
   if (all.length === 0) return null;
   const byMint = MINT_RE.test(q) ? all.find((t) => t.mint === q) : undefined;
-  const exact = all.filter((t) => t.symbol.toUpperCase() === q.toUpperCase());
+  // Symbols compare without a leading "$" on either side.
+  const exact = all.filter((t) => normSymbol(t.symbol) === normSymbol(q));
   const pool = byMint ? [byMint] : exact.length ? exact : all;
   const ranked = [...pool].sort(
     (a, b) => Number(b.verified) - Number(a.verified) || (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0),
@@ -183,7 +212,7 @@ export async function getOrder(p: {
   amount: string;
   /** wallet that will sign; omit for a quote only */
   taker?: string;
-  /** Fixed slippage (Jev's MEV cap). Omit to let Jupiter pick it in real time. */
+  /** Fixed slippage (Pulse's MEV cap). Omit to let Jupiter pick it in real time. */
   slippageBps?: number;
 }): Promise<JupiterOrder> {
   const qs = new URLSearchParams({ inputMint: p.inputMint, outputMint: p.outputMint, amount: p.amount });

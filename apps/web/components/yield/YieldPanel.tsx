@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { Fragment, useEffect, useState } from "react";
 import { overlayPnl, safeLtv, usMarketOpen, type YieldAsset } from "@/lib/yield/model";
 import { refreshYieldBook, useYield, useYieldBook } from "@/lib/yield/store";
@@ -15,7 +16,7 @@ const usd = (x: number) => `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString("en
 /**
  * The yield layer: live rates for tokenized stocks (Kamino's xStocks market), what the stocks in your
  * wallet could earn, the overlay ladder for any of them, and your paper overlays with spot P&L and
- * overlay income kept apart. Jev watches the overlays: liquidation distance, rate drops, market hours.
+ * overlay income kept apart. Pulse watches the overlays: liquidation distance, rate drops, market hours.
  */
 export function YieldPanel() {
   const { book, error } = useYieldBook();
@@ -80,7 +81,7 @@ export function YieldPanel() {
             <th className="num">Price</th>
             <th className="num" title="Supply APY for lending the token">Lend</th>
             <th className="num" title="Max LTV / liquidation LTV for borrowing USDC against it">USDC LTV</th>
-            <th className="num" title="Jev's suggestion: half the liquidation LTV">Safe</th>
+            <th className="num" title="Pulse's suggestion: half the liquidation LTV">Safe</th>
             <th className="num" title="Supplied to the market">Supplied</th>
             <th />
           </tr>
@@ -143,9 +144,8 @@ function PaperOverlays() {
     if (!mints) return;
     let live = true;
     const load = () =>
-      fetch(`/api/prices?mints=${mints}`)
-        .then((r) => r.json() as Promise<{ prices?: Record<string, number> }>)
-        .then((d) => live && d.prices && setPrices(d.prices))
+      cachedJson<{ prices?: Record<string, number> }>(`/api/prices?mints=${mints}`, { source: "Prices" })
+        .then((r) => live && r.data.prices && setPrices(r.data.prices))
         .catch(() => {});
     void load();
     const t = setInterval(load, 30_000);
@@ -203,9 +203,8 @@ function useHoldings(): Record<string, number> {
   useEffect(() => {
     if (!address) return setH({});
     let live = true;
-    fetch(`/api/wallet?address=${address}`)
-      .then((r) => r.json() as Promise<{ holdings?: { mint: string; usd: number }[] }>)
-      .then((d) => live && setH(Object.fromEntries((d.holdings ?? []).map((x) => [x.mint, x.usd]))))
+    cachedJson<{ holdings?: { mint: string; usd: number }[] }>(`/api/wallet?address=${address}`, { source: "Wallet" })
+      .then((r) => live && setH(Object.fromEntries((r.data.holdings ?? []).map((x) => [x.mint, x.usd]))))
       .catch(() => {});
     return () => {
       live = false;

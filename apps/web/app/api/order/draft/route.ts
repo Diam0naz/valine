@@ -27,7 +27,7 @@ export async function POST(req: Request) {
       amountTokens: pos(o.amountTokens),
       quote: o.quote === "SOL" || o.quote === "USDC" ? o.quote : undefined,
     });
-    const q = await quote(sized, trade);
+    const q = await quote(sized, trade, undefined, pos(o.invalidationPrice) ?? null);
     if (!q.ok) return Response.json({ refused: true, violations: q.violations }, { status: 422 });
     const draft: OrderDraft = {
       ...q.preview,

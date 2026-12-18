@@ -18,7 +18,7 @@ interface PortfolioState {
   targets: Targets;
   preset: keyof typeof PRESETS | "custom";
   protect: ProtectSettings;
-  /** Jev's protection watch on/off */
+  /** Pulse's protection watch on/off */
   protectOn: boolean;
   /** portfolio value, one sample per 5 min, 48h */
   value: Sample[];
@@ -27,7 +27,7 @@ interface PortfolioState {
   snapshot: Snapshot | null;
   /** live dangers right now */
   dangers: Danger[];
-  /** A plan waiting in the Portfolio tab (prepared by Jev on an alert, or by a command). */
+  /** A plan waiting in the Portfolio tab (prepared by Pulse on an alert, or by a command). */
   pending: (Plan & { why: string; at: number }) | null;
 
   setPreset: (p: keyof typeof PRESETS) => void;

@@ -10,8 +10,8 @@ import { getSocial } from "./sources";
 // prose from those facts. If every model fails, a plain brief is built from the facts alone.
 
 /** Tried in order: flash-lite is fastest, but returns 503 under load, so a second model backs it up. */
-const GEMINI_MODELS = [process.env.JEV_GEMINI_MODEL || "gemini-3.5-flash-lite", "gemini-3.6-flash"];
-const CLAUDE_MODEL = process.env.JEV_CLAUDE_MODEL || "claude-haiku-5-5";
+const GEMINI_MODELS = [process.env.PULSE_GEMINI_MODEL || process.env.JEV_GEMINI_MODEL || "gemini-3.5-flash-lite", "gemini-3.6-flash"];
+const CLAUDE_MODEL = process.env.PULSE_CLAUDE_MODEL || process.env.JEV_CLAUDE_MODEL || "claude-haiku-5-5";
 const TIMEOUT_MS = 10_000;
 
 export const FACTS_ONLY = "facts only";
@@ -30,7 +30,7 @@ export interface Brief {
   at: string;
 }
 
-const SYSTEM = `You are Jev, the fast analyst inside a Solana trading terminal. You write a short brief on one
+const SYSTEM = `You are Pulse, the fast analyst inside a Solana trading terminal. You write a short brief on one
 topic that Crypto Twitter and crypto news are talking about, for one specific trader. You get the facts:
 headlines with outlet and age, an attention series, the linked tokens' 24h moves, the market-wide Fear &
 Greed index, a confidence level already computed from the evidence, and how this trader trades.

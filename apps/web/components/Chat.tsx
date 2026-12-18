@@ -1,28 +1,30 @@
 "use client";
 
+import { offlineMessage } from "@/lib/offline/status";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { describePlan, type Plan } from "@/lib/jev/plans";
-import { pulseDigest, useJev } from "@/lib/jev/store";
+import { describePlan, type Plan } from "@/lib/pulse/plans";
+import { pulseDigest, usePulse } from "@/lib/pulse/store";
 import type { TerminalAction } from "@/lib/terminal/model";
 import { terminalSnapshot, useTerminal } from "@/lib/terminal/store";
 import type { OrderDraft, Watch } from "@/lib/order-types";
 import { runCommand } from "@/lib/terminal/commands";
 import { snapshotActive } from "@/lib/chart/snapshot";
 import type { OverlayRequest } from "@/lib/yield/model";
+import { AttachModal, MAX_ATTACHMENTS, toAttachment, type ChatAttachment } from "./AttachModal";
 import { ChatInput } from "./ChatInput";
 import { OrderCard } from "./OrderCard";
 import { OverlayCardFor } from "./yield/OverlayCard";
 import { useTrading } from "./trading";
 import { useWatchers } from "./watchers";
 
-type Image = { mimeType: "image/jpeg"; data: string; preview: string };
 
 /** `model`, `preview` and `orders` are display-only: only role and content go back to the server. */
 type Turn = {
   role: "user" | "assistant";
   content: string;
   model?: string;
-  preview?: string;
+  /** thumbnails of the images sent with this turn */
+  previews?: string[];
   orders?: OrderDraft[];
   watches?: Watch[];
   plans?: Plan[];
@@ -52,33 +54,18 @@ const SUGGESTIONS = [
   "Review my trades",
 ];
 const IMAGE_PROMPT = "Read this chart: trend, key levels, and what would prove the read wrong.";
-const MAX_SIDE = 1600;
+const IMAGES_PROMPT = "Read these charts together: trend on each, key levels, where they agree or disagree, and what would prove the read wrong.";
 
-/** Downscale to at most 1600px and re-encode as JPEG so uploads stay small. */
-async function toImage(file: File): Promise<Image> {
-  if (!file.type.startsWith("image/")) throw new Error("That file is not an image.");
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const preview = canvas.toDataURL("image/jpeg", 0.85);
-  return { mimeType: "image/jpeg", data: preview.slice(preview.indexOf(",") + 1), preview };
-}
-
-/** The System 2 chat: sees the whole terminal and Jev's pulse with every message, and can drive both. */
+/** The System 2 chat: sees the whole terminal and the Pulse with every message, and can drive both. */
 export function Chat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [image, setImage] = useState<Image | null>(null);
-  const [dragging, setDragging] = useState(false);
+  const [images, setImages] = useState<ChatAttachment[]>([]);
+  const [modal, setModal] = useState<{ open: boolean; dropped?: File[] }>({ open: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const { tradeContext, journalDigest } = useTrading();
   const { addWatches } = useWatchers();
 
@@ -103,7 +90,8 @@ export function Chat() {
     try {
       const shot = snapshotActive();
       if (!shot) return setNotice({ text: "No chart on screen to attach.", tone: "error" });
-      setImage(shot);
+      if (images.length >= MAX_ATTACHMENTS) return setNotice({ text: `Up to ${MAX_ATTACHMENTS} images per message.`, tone: "error" });
+      setImages((x) => [...x, { ...shot, id: crypto.randomUUID(), name: "active chart" }]);
       setNotice(null);
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : "Couldn't capture the chart.", tone: "error" });
@@ -123,10 +111,10 @@ export function Chat() {
         term.apply(r.actions);
         setInput("");
         return setNotice({ text: r.note, tone: "ok" });
-      case "jev":
-        useJev.getState().setEnabled(r.on);
+      case "pulse":
+        usePulse.getState().setEnabled(r.on);
         setInput("");
-        return setNotice({ text: `Jev ${r.on ? "is watching" : "is off"}.`, tone: "ok" });
+        return setNotice({ text: `Pulse ${r.on ? "is watching" : "is off"}.`, tone: "ok" });
       case "local":
         setInput("");
         if (r.op === "clear") return setTurns([]);
@@ -140,7 +128,8 @@ export function Chat() {
   async function attach(file: File | undefined | null) {
     if (!file) return;
     try {
-      setImage(await toImage(file));
+      const im = await toAttachment(file);
+      setImages((x) => (x.length >= MAX_ATTACHMENTS ? x : [...x, im]));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read that image.");
@@ -148,13 +137,13 @@ export function Chat() {
   }
 
   async function send(text: string) {
-    const content = text.trim() || (image ? IMAGE_PROMPT : "");
+    const content = text.trim() || (images.length > 1 ? IMAGES_PROMPT : images.length ? IMAGE_PROMPT : "");
     if (!content || busy) return;
-    const sentImage = image;
-    const next: Turn[] = [...turns, { role: "user", content, preview: sentImage?.preview }];
+    const sentImages = images;
+    const next: Turn[] = [...turns, { role: "user", content, ...(sentImages.length && { previews: sentImages.map((i) => i.preview) }) }];
     setTurns(next);
     setInput("");
-    setImage(null);
+    setImages([]);
     setBusy(true);
     setError(null);
     try {
@@ -163,7 +152,7 @@ export function Chat() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           messages: next.map(({ role, content }) => ({ role, content })),
-          ...(sentImage && { image: { mimeType: sentImage.mimeType, data: sentImage.data } }),
+          ...(sentImages.length && { images: sentImages.map(({ mimeType, data }) => ({ mimeType, data })) }),
           trade: tradeContext(),
           journal: journalDigest(),
           terminal: terminalSnapshot(),
@@ -195,7 +184,7 @@ export function Chat() {
         },
       ]);
       if (data.watches?.length) addWatches(data.watches);
-      if (data.plans?.length) useJev.getState().addPlans(data.plans);
+      if (data.plans?.length) usePulse.getState().addPlans(data.plans);
       const term = useTerminal.getState();
       if (data.actions?.length) term.apply(data.actions);
       else if (data.focus && data.focus !== term.panes[term.activePane]?.symbol) term.showToken(term.activePane, data.focus);
@@ -203,8 +192,8 @@ export function Chat() {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);
       setInput(text);
-      setImage(sentImage);
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      setImages(sentImages);
+      setError(offlineMessage(err, "Your message is still in the box"));
     } finally {
       setBusy(false);
       requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: "smooth" }));
@@ -224,13 +213,18 @@ export function Chat() {
     return () => window.removeEventListener(ASK_EVENT, on);
   }, []);
 
+  function onDragEnter(e: DragEvent) {
+    if ([...e.dataTransfer.types].includes("Files") && !modal.open) setModal({ open: true });
+  }
+
   function onDrop(e: DragEvent) {
     e.preventDefault();
-    setDragging(false);
-    void attach(e.dataTransfer.files[0]);
+    const files = [...e.dataTransfer.files];
+    if (files.length) setModal({ open: true, dropped: files });
   }
 
   function onPaste(e: ClipboardEvent) {
+    if (modal.open) return; // the modal takes pastes while it's open
     const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
     if (file) {
       e.preventDefault();
@@ -240,12 +234,9 @@ export function Chat() {
 
   return (
     <div
-      className={`chat${dragging ? " dragging" : ""}`}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
+      className="chat"
+      onDragEnter={onDragEnter}
+      onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
       onPaste={onPaste}
     >
@@ -260,13 +251,20 @@ export function Chat() {
                 </button>
               ))}
             </div>
-            <p className="empty">Ask about any Solana token, drop a chart screenshot here, or type / for commands.</p>
+            <p className="empty">Ask about any Solana token, add chart screenshots with +, or type / for commands.</p>
           </div>
         )}
         {turns.map((t, i) => (
           <div key={i} className={`turn ${t.role}`}>
             <span className="turn-role">{t.role === "user" ? "You" : "Valine"}</span>
-            {t.preview && <img className="shot" src={t.preview} alt="Attached chart" />}
+            {t.previews && (
+              <div className="shots">
+                {t.previews.map((src, k) => (
+                  // eslint-disable-next-line @next/next/no-img-element -- local data URL
+                  <img key={k} className="shot" src={src} alt={`Attached image ${k + 1}`} />
+                ))}
+              </div>
+            )}
             <p>{t.content}</p>
             {t.model && <small className="model">{t.model}</small>}
             {t.watches?.map((w) => (
@@ -277,7 +275,7 @@ export function Chat() {
             ))}
             {t.plans?.map((p) => (
               <p key={p.id} className="watch-set">
-                Jev armed: {describePlan(p)}. See Pulse.
+                Pulse armed: {describePlan(p)}. See Pulse.
               </p>
             ))}
             {t.orders?.map((o) => <OrderCard key={o.id} draft={o} />)}
@@ -305,32 +303,43 @@ export function Chat() {
           </button>
         </div>
       )}
-      {image && (
-        <div className="attachment">
-          <img src={image.preview} alt="Chart to send" />
-          <button type="button" onClick={() => setImage(null)} aria-label="Remove image">
-            ×
-          </button>
+      {images.length > 0 && (
+        <div className="attachments">
+          {images.map((im) => (
+            <div key={im.id} className="attachment">
+              {/* eslint-disable-next-line @next/next/no-img-element -- local data URL */}
+              <img src={im.preview} alt={im.name} title={im.name} />
+              <button type="button" onClick={() => setImages((x) => x.filter((y) => y.id !== im.id))} aria-label={`Remove ${im.name}`}>
+                ×
+              </button>
+            </div>
+          ))}
+          {images.length < MAX_ATTACHMENTS && (
+            <button type="button" className="attachment-add" onClick={() => setModal({ open: true })} aria-label="Add more images">
+              +
+            </button>
+          )}
         </div>
       )}
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        hidden
-        onChange={(e) => {
-          void attach(e.target.files?.[0]);
-          e.target.value = "";
+      <AttachModal
+        open={modal.open}
+        initial={images}
+        dropped={modal.dropped}
+        onClose={() => setModal({ open: false })}
+        onConfirm={(next) => {
+          setImages(next);
+          setModal({ open: false });
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chat-box textarea")?.focus());
         }}
       />
       <ChatInput
         value={input}
         onChange={setInput}
         onSubmit={submit}
-        onAttach={() => fileRef.current?.click()}
+        onAttach={() => setModal({ open: true })}
         onSnap={snap}
         busy={busy}
-        hasImage={!!image}
+        hasImage={images.length > 0}
       />
     </div>
   );

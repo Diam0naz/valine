@@ -1,5 +1,6 @@
 "use client";
 
+import { cachedJson } from "@/lib/offline/fetch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { relevance, type FearGreed, type Profile, type Topic } from "@/lib/social/model";
 import type { Brief } from "@/lib/social/brief";
@@ -36,13 +37,14 @@ async function pump() {
   while (queue.length) {
     const job = queue.shift()!;
     try {
-      const res = await fetch("/api/social/brief", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ topicId: job.topicId, profile: job.profile }),
+      // A brief is read-only, so the last one for a topic is a fair stand-in when offline.
+      const r = await cachedJson<Brief>("/api/social/brief", {
+        source: "Briefs",
+        key: `brief:${job.topicId}`,
+        init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ topicId: job.topicId, profile: job.profile }) },
+        timeoutMs: 40_000,
       });
-      const data = (await res.json()) as Brief & { error?: string };
-      briefs.set(job.key, res.ok && !data.error ? { brief: data } : { error: data.error ?? `HTTP ${res.status}` });
+      briefs.set(job.key, { brief: r.data });
     } catch (e) {
       briefs.set(job.key, { error: e instanceof Error ? e.message : "Brief unavailable" });
     }
@@ -77,10 +79,8 @@ export function Attention() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/social");
-      const data = (await res.json()) as Social & { error?: string };
-      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setSocial(data);
+      const r = await cachedJson<Social>("/api/social", { source: "Attention" });
+      setSocial(r.data);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Attention feed unavailable");
@@ -300,7 +300,7 @@ function TopicCard({
 
       {open && (
         <div className="att-brief">
-          {state.loading && <p className="muted att-loading">Jev is reading the coverage…</p>}
+          {state.loading && <p className="muted att-loading">Pulse is reading the coverage…</p>}
           {state.error && (
             <p className="order-error">
               Brief unavailable ({state.error}).{" "}

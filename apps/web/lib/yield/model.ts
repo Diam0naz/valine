@@ -70,7 +70,7 @@ export function liquidationPrice(price: number, ltv: number, liquidationLtv: num
   return liquidationLtv > 0 ? (price * ltv) / liquidationLtv : Infinity;
 }
 
-/** The default borrow LTV Jev suggests: half of the liquidation LTV, never above the market max. */
+/** The default borrow LTV Pulse suggests: half of the liquidation LTV, never above the market max. */
 export function safeLtv(asset: Pick<YieldAsset, "usdcMaxLtv" | "usdcLiquidationLtv">): number | null {
   if (!asset.usdcMaxLtv || !asset.usdcLiquidationLtv) return null;
   return Math.min(asset.usdcMaxLtv, asset.usdcLiquidationLtv * YIELD_RAILS.ltvShareOfLiquidation);

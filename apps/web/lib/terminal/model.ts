@@ -14,6 +14,9 @@ export const MAX_PANES = 4;
 /** Where a pane's candles come from: Binance's USDT pair, or the token's main on-chain pool. */
 export type Source = "binance" | "onchain";
 
+/** Price axis: linear, or log (equal % moves take equal height). A compare overlay switches it to %. */
+export type Scale = "linear" | "log";
+
 export interface PaneSpec {
   symbol: string;
   /** Solana mint, needed for on-chain candles. */
@@ -21,13 +24,16 @@ export interface PaneSpec {
   source: Source;
   timeframe: Timeframe;
   studies: Study[];
+  scale?: Scale;
+  /** Another token drawn over this one, both as % change from the left edge of the view. */
+  compare?: string;
 }
 
 export const WINDOWS = ["left", "activity", "chat"] as const;
 export type WindowId = (typeof WINDOWS)[number];
 export const LEFT_TABS = ["feed", "attention", "watchlist"] as const;
 export type LeftTab = (typeof LEFT_TABS)[number];
-export const ACTIVITY_TABS = ["pulse", "portfolio", "yield", "watchers", "journal"] as const;
+export const ACTIVITY_TABS = ["pulse", "coach", "lab", "portfolio", "yield", "watchers", "journal"] as const;
 export type ActivityTab = (typeof ACTIVITY_TABS)[number];
 
 /* ------------------------------------------------------------ drawings */
@@ -104,6 +110,8 @@ export interface PaneView {
   timeframe: Timeframe;
   indicators: string[];
   drawings: DrawingSummary[];
+  scale?: Scale;
+  compare?: string;
 }
 
 /** Snapshot of the terminal sent with every chat message. */
@@ -140,6 +148,9 @@ export type TerminalAction =
       clear?: boolean;
       studies?: Study[];
       removeStudies?: string[];
+      scale?: Scale;
+      /** a symbol to overlay, or null to remove the overlay */
+      compare?: string | null;
     }
   | { type: "draw"; pane: number; drawings: AgentDrawing[] }
   | { type: "erase"; pane: number; ids?: string[]; author?: Author | "all" }
@@ -286,6 +297,8 @@ export function parseTerminalView(input: unknown): TerminalView | null {
       timeframe,
       indicators: arr(p.indicators, 8).filter((s): s is string => typeof s === "string").map((s) => s.slice(0, 24)),
       drawings,
+      ...(p.scale === "log" ? { scale: "log" as const } : {}),
+      ...(parseSymbol(p.compare) ? { compare: parseSymbol(p.compare) } : {}),
     });
   }
   if (panes.length === 0) return null;
@@ -310,6 +323,7 @@ export function describeTerminal(t: TerminalView): string {
       const bits = [
         `pane ${p.pane}${p.pane === t.activePane ? " (active)" : ""}: ${p.symbol}${p.source === "onchain" ? " on-chain" : "/USDT"} ${p.timeframe}`,
         p.indicators.length ? `indicators ${p.indicators.join(", ")}` : "",
+        p.compare ? `compared with ${p.compare} (% scale)` : p.scale === "log" ? "log scale" : "",
         p.drawings.length ? `drawings: ${mine} by user, ${agent} by you` : "",
       ].filter(Boolean);
       return bits.join(", ");
