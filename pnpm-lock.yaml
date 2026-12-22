@@ -28,6 +28,9 @@ importers:
       '@solana/web3.js':
         specifier: ^1.99.0
         version: 1.99.0(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)
+      '@valine/mood':
+        specifier: workspace:*
+        version: link:../../packages/mood
       '@valine/price':
         specifier: workspace:*
         version: link:../../packages/price
@@ -65,6 +68,15 @@ importers:
       '@types/react-dom':
         specifier: ^19
         version: 19.3.0(@types/react@19.3.4)
+      typescript:
+        specifier: ^5
+        version: 5.9.3
+
+  packages/mood:
+    devDependencies:
+      '@types/node':
+        specifier: ^22
+        version: 22.20.8
       typescript:
         specifier: ^5
         version: 5.9.3

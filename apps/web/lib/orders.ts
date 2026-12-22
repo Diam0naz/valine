@@ -4,7 +4,9 @@ import {
   PRICE_SCALE,
   amountFor,
   checkTrade,
+  ladderSettings,
   maxLossAt,
+  parseStep,
   microsToNumber,
   normalizeSettings,
   priceOf,
@@ -23,17 +25,27 @@ const KNOWN: Record<string, TokenRef> = {
   SOL: { mint: SOL_MINT, symbol: "SOL", decimals: 9 },
 };
 
-/** Trading state from the browser. Missing or bad fields fall back to the safe side: paper mode, rails on. */
+/**
+ * Trading state from the browser. Missing or bad fields fall back to the safe side: paper mode,
+ * rails on. The go-live step decides paper vs live and scales the limits here, on the server, so
+ * every check below runs on the limits the user's step allows.
+ */
 export function parseTradeContext(input: unknown): TradeContext {
   const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const loss = typeof src.lossTodayMicros === "string" && /^\d{1,20}$/.test(src.lossTodayMicros) ? src.lossTodayMicros : "0";
+  const drawdown = typeof src.drawdownMicros === "string" && /^\d{1,20}$/.test(src.drawdownMicros) ? src.drawdownMicros : "0";
   const wallet = src.walletUsd === null || src.walletUsd === undefined ? NaN : Number(src.walletUsd);
+  // Older browsers send only `paper`: live without a step is the small live step, never full limits.
+  const step = "step" in src ? parseStep(src.step) : src.paper === false ? 1 : 0;
   return {
-    settings: normalizeSettings(src.settings),
+    settings: ladderSettings(normalizeSettings(src.settings), step),
+    step,
+    killSwitch: src.killSwitch === true,
+    drawdownMicros: drawdown,
     lossTodayMicros: loss,
     walletUsd: Number.isFinite(wallet) && wallet >= 0 ? wallet : null,
     taker: typeof src.taker === "string" && ADDRESS_RE.test(src.taker) ? src.taker : null,
-    paper: src.paper !== false,
+    paper: step === 0,
     mevGuard: src.mevGuard !== false,
   };
 }
@@ -96,6 +108,11 @@ export async function quote(
   wrongIf?: number | null,
 ): Promise<QuoteResult> {
   if (p.input.mint === p.output.mint) throw new Error("Input and output are the same token.");
+  // The kill switch refuses before anything is priced or quoted (same check as the rails, run first).
+  if (trade.killSwitch) {
+    const stop = checkTrade({ trade: 1n, lossToday: 0n, killSwitch: true }, trade.settings);
+    return { ok: false, violations: stop.violations.map((v) => v.message) };
+  }
   if (!/^\d+$/.test(p.amountRaw) || p.amountRaw === "0") throw new Error("Invalid amount.");
   // An exit into a stablecoin needs no price lookup: the rails don't apply, and the stablecoin it
   // returns is its dollar value. One less call to fail when everyone is selling at once.
@@ -103,9 +120,11 @@ export async function quote(
   // Money is integer from here on: micro-dollars, raw token units, 12-decimal prices.
   let usdMicros = 0n;
   let tradedPrice: bigint | null = null;
+  let pricedAt: number | null = null;
   const traded = [p.input, p.output].find((t) => !STABLES.has(t.mint) && t.mint !== SOL_MINT) ?? (exit ? p.input : p.output);
   if (!exit) {
     const prices = await getPrices([p.input.mint, p.output.mint]);
+    pricedAt = Date.now();
     const inputPrice = prices[p.input.mint];
     if (!inputPrice) throw new Error(`No live USD price for ${p.input.symbol}, so the risk check can't run.`);
     usdMicros = valueOf(BigInt(p.amountRaw), p.input.decimals, priceOf(inputPrice));
@@ -122,6 +141,9 @@ export async function quote(
       maxLoss,
       wallet: trade.walletUsd === null ? null : usdToMicros(trade.walletUsd),
       exit,
+      killSwitch: trade.killSwitch,
+      drawdown: BigInt(trade.drawdownMicros),
+      ...(pricedAt !== null && { priceAgeMs: Date.now() - pricedAt }),
     },
     trade.settings,
   );
