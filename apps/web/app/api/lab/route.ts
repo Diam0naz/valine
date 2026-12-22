@@ -1,5 +1,6 @@
 import { dailyHistory } from "@/lib/lab/data";
 import { BUY_AND_HOLD, DEFAULT_COSTS, lookaheadCheck, run, type Bar, type Metrics, type Rule, type RunResult } from "@/lib/lab/engine";
+import { returnStats } from "@/lib/lab/luck";
 import { PRESETS, buildRule, describeCustom, presetById, presetParams, sweepValues, type RuleSpec } from "@/lib/lab/rules";
 
 export const dynamic = "force-dynamic";
@@ -165,6 +166,8 @@ export async function POST(req: Request) {
       spec,
       fitted: slim(r.fitted),
       unseen: slim(r.unseen),
+      // daily return stats of the whole unseen curve, for the luck check (the browser adds the try count)
+      unseenStats: returnStats(r.unseen.equity.map((p) => p.value)),
       hold: { fitted: slim(hold.fitted).metrics, unseen: slim(hold.unseen) },
       lookahead: lookaheadCheck(bars, rule),
       warnings,

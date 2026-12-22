@@ -86,7 +86,8 @@ shows the model name under each reply. API keys stay on the server.
      The server never holds keys and cannot sign.
 3. **Journal.** Every confirmed order is saved with its "why" note in this browser (localStorage).
 
-Switching to live mode asks for confirmation first. Trading is on Solana mainnet through Jupiter.
+Going live is a ladder (see below), and every step up asks for confirmation first. Trading is on
+Solana mainnet through Jupiter.
 
 ### Risk rails
 
@@ -94,13 +95,48 @@ Switching to live mode asks for confirmation first. Trading is on Solana mainnet
 
 | Rail | Default | Effect |
 |---|---|---|
+| Kill switch | off | **STOP** in the menu bar: one tap blocks every order, exits included. Turning it off asks first |
+| Stale price | 60 s | An order whose price is over 60 seconds old is refused, at quote time and again at `/api/execute` (sign late and you re-quote) |
 | Max per trade | $50 | Order refused above it |
-| Daily cap | $200 | Order refused if today's total would pass it (buys and sells both count; resets at local midnight) |
+| Daily loss cap | $50 | Order refused if today's losses plus its worst case would pass the cap (resets at local midnight) |
+| Drawdown stop | $150 | Once the account is this far below its best point, new trades are refused until you resume in Settings; exits still work |
 | Wallet share | 20% | Warning when one trade is above this share of the wallet's mainnet value |
 
 The rails run when the chat builds an order, in the browser on the card, and on the server at
-Confirm. Paper and live spend are counted separately. Change them under the PAPER/LIVE badge in
-the header. Limits and the journal live in the browser for now, so they are per device.
+Confirm. Paper and live are counted separately. Change them under the PAPER/LIVE badge in the
+header. Limits and the journal live in the browser for now, so they are per device.
+
+### Go-live ladder
+
+Paper, then **Live, small** (real trades at a tenth of every dollar limit), then **Live, full**.
+Steps unlock by track record and never start on their own: you pick the step and confirm it.
+
+| Step up to | Needs |
+|---|---|
+| Live, small | 20 paper trades, 5 of them closed |
+| Live, full | 50 paper trades, 15 closed, and 10 closed live trades at the small step |
+
+Settings shows the likely range of your true win rate (a 95% Wilson interval), which is wide with
+few trades on purpose. If live results drift clearly below paper (after 10 closed live trades, even
+the top of the live range is under the paper win rate), Valine steps down one level by itself and
+says why. The server applies the step's limits from the step the browser sends; a browser that sends
+only `paper: false` gets the small step, never full limits. Logic: `packages/risk/src/ladder.ts`.
+
+### Market mood
+
+Each chart shows the market's mood on its timeframe, and every order card shows the token's daily
+mood: **trending** (up or down), **sideways**, **choppy** or **crash**. It comes from the efficiency
+ratio (net move over path) and volatility over 20 bars, each ranked against the token's own past year,
+so "trending" means trending for that token. The label changes only after two matching readings in a
+row. An order card warns when a buy doesn't suit the mood (into a crash, against a downtrend, in a
+choppy market). Logic: `packages/mood`.
+
+### Luck check (Lab)
+
+Every rule variant tested in the Lab (rule, settings, token, costs, safety switch and split) is counted
+on this device, and the bar a result has to clear rises with each one: the deflated Sharpe ratio
+(Bailey and López de Prado, 2014). A single test shows its yearly Sharpe, the bar, the variants
+tried, and "Passes the luck check" (95% or more) or "Could be luck". Logic: `apps/web/lib/lab/luck.ts`.
 
 ### Referral fee
 

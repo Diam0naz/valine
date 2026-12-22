@@ -5,7 +5,7 @@ import { useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { useWallet } from "@solana/wallet-adapter-react";
 import type { JournalEntry, OrderPreview } from "@/lib/order-types";
-import { usdToMicros } from "@valine/risk";
+import { stalePrice, usdToMicros } from "@valine/risk";
 import { fillUsd } from "@/lib/journal";
 import { USDC_MINT, type Leg, type Plan } from "@/lib/portfolio/model";
 import { useTrading } from "../trading";
@@ -94,6 +94,9 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
 
   async function sign(phase: Leg["side"], quotes: Quoted[]) {
     const good = quotes.filter((q) => q.preview);
+    // The stale-price rail: quotes older than a minute are filled by nobody, paper or live.
+    const stale = good.map((q) => stalePrice(Date.now() - Date.parse(q.preview!.quotedAt))).find((m) => m !== null);
+    if (stale) return setState({ kind: "error", message: `${stale} Quote the batch again.` });
     const out: LegResult[] = [...results];
     if (paper) {
       for (const q of good) {
@@ -113,7 +116,7 @@ export function BatchCard({ plan, title, why, onClose }: { plan: Plan; title: st
             const r = await fetch("/api/execute", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ signedTransaction: toBase64(tx.serialize()), requestId: q.requestId }),
+              body: JSON.stringify({ signedTransaction: toBase64(tx.serialize()), requestId: q.requestId, quotedAt: q.preview!.quotedAt }),
             });
             return { q, result: (await r.json()) as { status?: string; signature?: string; error?: string; totalInputAmount?: string; totalOutputAmount?: string } };
           }),

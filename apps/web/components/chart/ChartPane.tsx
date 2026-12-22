@@ -28,6 +28,7 @@ import { readChartTheme, type ChartTheme } from "@/lib/chart/theme";
 import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
 import { DrawingLayer } from "./drawing/DrawingLayer";
+import { MoodBadge } from "./MoodBadge";
 
 const BACKFILL_TRIGGER_BARS = 60;
 
@@ -609,6 +610,7 @@ export function ChartPane({
       <div ref={containerRef} className="chart-canvas" />
       <div ref={legendRef} className="chart-legend">
         <span className="chart-symbol">{label ?? symbol}</span>
+        <MoodBadge feed={feed} />
         {compare && (
           <span className="chart-compare" style={{ color: COMPARE_COLOR }} title="Both lines are % change from the left edge of the view">
             vs {compare.label} · %

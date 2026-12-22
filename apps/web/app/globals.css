@@ -1023,3 +1023,30 @@ button.att-option:hover { border-color: var(--border-strong); }
   .mk-stat { min-width: calc(50% - 5px); }
   .mk-summary-end { margin-left: 0; }
 }
+
+/* ---------- market mood, luck check, kill switch, go-live ladder ---------- */
+
+.chart-mood { padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); font: 10px var(--font-num); text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-mid); white-space: nowrap; }
+.chart-mood.trending { color: var(--up); border-color: rgba(76, 195, 138, 0.35); }
+.chart-mood.choppy { color: var(--warn); border-color: rgba(232, 195, 90, 0.35); }
+.chart-mood.crash { color: var(--down); border-color: rgba(239, 95, 103, 0.4); }
+.chart-mood .muted { text-transform: none; letter-spacing: 0; }
+
+.lab-luck { margin: 0; font-size: 12px; line-height: 1.6; }
+.lab-luck.up strong { color: var(--up); }
+.lab-luck.warn strong { color: var(--warn); }
+
+.kill-switch { height: 22px; padding: 0 9px; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--text-mid); font: 600 11px var(--font-num); letter-spacing: 0.04em; }
+.kill-switch:hover { color: var(--down); border-color: rgba(239, 95, 103, 0.5); }
+.kill-switch.on { color: #0b0b0b; background: var(--down); border-color: var(--down); }
+.kill-banner { position: relative; z-index: 45; flex: none; padding: 6px 12px; background: rgba(239, 95, 103, 0.14); border-bottom: 1px solid rgba(239, 95, 103, 0.4); color: var(--text-hi); font-size: 12px; }
+
+.ladder { display: flex; flex-direction: column; gap: 6px; }
+.ladder-steps { display: flex; gap: 4px; }
+.ladder-step { flex: 1; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--text-mid); font-size: 11px; text-align: left; }
+.ladder-step.on { border-color: var(--accent-line); color: var(--accent); background: var(--accent-muted); }
+.ladder-step.locked { opacity: 0.5; }
+.ladder-step:disabled { cursor: default; }
+.ladder p { margin: 0; }
+.settings-body .ladder-note { color: var(--warn); }
+.settings-body .dd-stop { color: var(--down); }

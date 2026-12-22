@@ -43,6 +43,9 @@ interface LabState {
   live: LiveRule[];
   /** the user's own rules, built in the lab */
   saved: CustomSpec[];
+  /** every distinct rule variant tested on this device (lib/lab/luck variantKey), for the luck check */
+  trials: string[];
+  addTrials: (keys: string[]) => void;
   addRun: (r: LabRun) => void;
   addLive: (r: LiveRule) => void;
   updateLive: (id: string, patch: Partial<LiveRule>) => void;
@@ -57,6 +60,12 @@ export const useLab = create<LabState>()(
       runs: [],
       live: [],
       saved: [],
+      trials: [],
+      addTrials: (keys) =>
+        set((s) => {
+          const add = keys.filter((k) => !s.trials.includes(k));
+          return add.length ? { trials: [...s.trials, ...add].slice(-2000) } : {};
+        }),
       addRun: (r) => set((s) => ({ runs: [r, ...s.runs].slice(0, 50) })),
       addLive: (r) => set((s) => ({ live: [...s.live.filter((x) => x.token !== r.token || x.name !== r.name), r].slice(-8) })),
       updateLive: (id, patch) => set((s) => ({ live: s.live.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
@@ -68,7 +77,7 @@ export const useLab = create<LabState>()(
       name: "valine.lab",
       version: 2,
       // A prepared card holds a quote that goes stale; don't keep it across reloads.
-      partialize: (s) => ({ runs: s.runs, saved: s.saved, live: s.live.map(({ prepared: _p, ...rest }) => rest) }),
+      partialize: (s) => ({ runs: s.runs, saved: s.saved, trials: s.trials, live: s.live.map(({ prepared: _p, ...rest }) => rest) }),
       // Version 1 only knew the three-average rule, counted in steps of a third.
       migrate: (old, version) => {
         const o = (old ?? {}) as { runs?: LabRun[]; live?: Record<string, unknown>[]; saved?: CustomSpec[] };
@@ -81,7 +90,7 @@ export const useLab = create<LabState>()(
           }));
           o.runs = (o.runs ?? []).map((r) => ({ ...r, name: r.name ?? r.rule }));
         }
-        return { runs: o.runs ?? [], live: (o.live ?? []) as unknown as LiveRule[], saved: o.saved ?? [] };
+        return { runs: o.runs ?? [], live: (o.live ?? []) as unknown as LiveRule[], saved: o.saved ?? [], trials: [] };
       },
     },
   ),

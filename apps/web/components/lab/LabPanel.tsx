@@ -18,6 +18,7 @@ import {
   type RuleSpec,
 } from "@/lib/lab/rules";
 import { useLab } from "@/lib/lab/store";
+import { luckCheck, variantKey, type ReturnStats } from "@/lib/lab/luck";
 import { ask } from "../Chat";
 import { OrderCard } from "../OrderCard";
 
@@ -45,6 +46,8 @@ interface Single extends Base {
   unseen: Side;
   hold: { fitted: Metrics; unseen: Side };
   lookahead: { ok: true } | { ok: false; at: number };
+  /** daily return stats of the unseen years, for the luck check; null when too short or flat */
+  unseenStats?: ReturnStats | null;
 }
 interface Compare extends Base {
   mode: "compare";
@@ -86,7 +89,11 @@ export function LabPanel() {
   const [sweep, setSweep] = useState<Sweep | null>(null);
   const [compare, setCompare] = useState<Compare | null>(null);
   const addRun = useLab((s) => s.addRun);
+  const addTrials = useLab((s) => s.addTrials);
   const saved = useLab((s) => s.saved);
+  /** Every variant tested counts toward the luck check, whatever the view. */
+  const tried = (specs: RuleSpec[], d: Base) =>
+    addTrials(specs.map((sp) => variantKey({ spec: sp, token: d.token, costMultiplier: mult, safetySwitch: guard, split: d.split })));
 
   async function call<T>(body: Record<string, unknown>): Promise<T | null> {
     setBusy(true);
@@ -114,6 +121,7 @@ export function LabPanel() {
     setSweep(null);
     const d = await call<Single>({ spec: s });
     if (!d) return;
+    tried([d.spec], d);
     setSingle(d);
     addRun({
       at: Date.now(),
@@ -129,12 +137,15 @@ export function LabPanel() {
 
   async function runSweep() {
     const d = await call<Sweep>({ spec, mode: "sweep" });
-    if (d) setSweep(d);
+    if (!d) return;
+    if (spec.kind === "preset") tried(d.points.map((p) => ({ ...spec, params: { ...spec.params, [d.param.key]: p.value } })), d);
+    setSweep(d);
   }
 
   async function runCompare() {
     const d = await call<Compare>({ mode: "compare", extra: saved.map((c) => ({ custom: c })) });
     if (!d) return;
+    tried(d.rows.map((r) => r.spec), d);
     setCompare(d);
     for (const r of d.rows.slice(0, 3)) {
       addRun({ at: Date.now(), rule: specKey(r.spec), name: r.name, token: d.token, costMultiplier: mult, safetySwitch: guard, unseenCalmar: r.unseen.calmar, unseenDays: Math.round((d.history.to - d.split) / 86_400) });
@@ -390,8 +401,26 @@ function Result({ r }: { r: Single }) {
           Explain this
         </button>
       </p>
+      <LuckLine r={r} />
       <StartLive spec={r.spec} name={r.rule.name} token={r.token} />
     </section>
+  );
+}
+
+/** The luck check: the bar rises with every variant this device has tried. */
+function LuckLine({ r }: { r: Single }) {
+  const trials = useLab((s) => s.trials.length);
+  if (!r.unseenStats) return <p className="lab-luck muted">Luck check: not enough unseen days to judge.</p>;
+  const l = luckCheck(r.unseenStats, Math.max(1, trials));
+  return (
+    <p className={`lab-luck ${l.pass ? "up" : "warn"}`}>
+      <strong>{l.pass ? "Passes the luck check" : "Could be luck"}</strong>{" "}
+      <span className="muted">
+        · Sharpe {l.sharpeYear.toFixed(2)}/yr vs a bar of {l.barYear.toFixed(2)} · {l.trials} variant{l.trials === 1 ? "" : "s"} tried on this device
+      </span>
+      <br />
+      <span className="muted">{l.text}</span>
+    </p>
   );
 }
 

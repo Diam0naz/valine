@@ -9,6 +9,7 @@ import type { WindowId } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
 import { useMarkets, type View } from "@/lib/markets/store";
 import { Settings } from "./Settings";
+import { useTrading } from "./trading";
 import { WalletPanel } from "./WalletPanel";
 
 const PANES: { id: WindowId; label: string; key: string }[] = [
@@ -54,6 +55,7 @@ export function MenuBar({
       </div>
       <div className="menubar-right">
         <OfflineBadge />
+        <KillSwitch />
         <PulseButton />
         <Settings />
         <WalletPanel />
@@ -80,6 +82,27 @@ function ViewSwitch({ view }: { view: View }) {
         </button>
       ))}
     </span>
+  );
+}
+
+/** One tap stops every order, exits included. Turning it back off asks first. */
+function KillSwitch() {
+  const { settings, setKillSwitch } = useTrading();
+  const on = settings.killSwitch;
+  const toggle = () => {
+    if (!on) return setKillSwitch(true);
+    if (window.confirm("Turn the kill switch off? Orders can be confirmed again, under your usual limits.")) setKillSwitch(false);
+  };
+  return (
+    <button
+      type="button"
+      className={`kill-switch${on ? " on" : ""}`}
+      onClick={toggle}
+      aria-pressed={on}
+      title={on ? "Kill switch on: every order is blocked. Click to turn it off." : "Kill switch: one tap blocks every order, exits included"}
+    >
+      {on ? "STOPPED" : "STOP"}
+    </button>
   );
 }
 

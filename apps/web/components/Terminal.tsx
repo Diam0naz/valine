@@ -95,6 +95,7 @@ export function Terminal() {
       <LiveRuleWatch />
       <PaperRecordWatch />
       <MenuBar open={narrow ? null : open} onToggle={toggle} />
+      <KillBanner />
       {/* Markets sits over the desk instead of replacing it: the chat, charts and watchers stay mounted. */}
       {view === "markets" && <MarketsView />}
       {narrow ? (
@@ -131,6 +132,13 @@ export function Terminal() {
       )}
     </div>
   );
+}
+
+/** While the kill switch is on, say so across the whole desk: no order goes anywhere. */
+function KillBanner() {
+  const { settings } = useTrading();
+  if (!settings.killSwitch) return null;
+  return <div className="kill-banner">Kill switch on: every order is blocked, exits included. Turn it off with STOPPED in the menu bar.</div>;
 }
 
 /** A collapsible panel that reports open/closed back to the store. */

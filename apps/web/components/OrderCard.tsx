@@ -15,6 +15,9 @@ import { isExit } from "@/lib/portfolio/model";
 import { useTrading } from "./trading";
 import { CoachCalls, type CoachResult } from "./coach/CoachCalls";
 import { useCoach } from "@/lib/coach/store";
+import { moodMismatch, moodText } from "@valine/mood";
+import { moodToken, useDailyMood } from "@/lib/mood";
+import { LADDER } from "@valine/risk";
 
 /** Stop and show the new numbers if the fresh quote at Confirm is this much worse than the preview. */
 const MAX_DRIFT = 0.02;
@@ -50,6 +53,10 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
   const [calls, setCalls] = useState<CoachResult | null>(null);
 
   const exit = isExit(draft.input.mint, draft.output.mint);
+  const tradedMint = draft.side === "buy" ? draft.output.mint : draft.input.mint;
+  // The market's daily mood for this token, and a note when the trade doesn't suit it.
+  const mood = useDailyMood(exit ? null : moodToken(draft.symbol, tradedMint));
+  const moodNote = mood ? moodMismatch(mood, { side: draft.side, exit }) : null;
   const tokenPrice = draft.side === "buy" ? draft.usd / draft.outAmount : draft.usd / draft.inAmount;
   // Max loss under the user's limits: at their wrong-if (coach call, else the agent's), or the whole trade.
   const usdMicros = draft.usdMicros ? BigInt(draft.usdMicros) : usdToMicros(draft.usd);
@@ -80,8 +87,17 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
   const maxLoss = exit ? 0n : entryE12 && wrongIf ? maxLossAt(usdMicros, entryE12, priceOf(wrongIf)) : usdMicros;
   // Re-check the rails in the browser too: today's loss may have changed since the preview.
   const local = checkTrade(
-    { trade: usdMicros, lossToday: trading.today.loss, maxLoss, wallet: trading.walletUsd === null ? null : usdToMicros(trading.walletUsd), exit },
-    trading.settings.risk,
+    {
+      trade: usdMicros,
+      lossToday: trading.today.loss,
+      maxLoss,
+      wallet: trading.walletUsd === null ? null : usdToMicros(trading.walletUsd),
+      exit,
+      killSwitch: trading.settings.killSwitch,
+      drawdown: trading.drawdown.drawdown,
+    },
+    // the limits of the user's go-live step
+    trading.limits,
   );
 
   async function confirm(acceptMoved?: OrderPreview) {
@@ -173,7 +189,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
       const exec = await fetch("/api/execute", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ signedTransaction: toBase64(signed.serialize()), requestId: data.requestId }),
+        body: JSON.stringify({ signedTransaction: toBase64(signed.serialize()), requestId: data.requestId, quotedAt: fresh.quotedAt }),
       });
       const result = (await exec.json()) as {
         status?: string;
@@ -241,9 +257,19 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
         <strong>
           {draft.side === "buy" ? "Buy" : "Sell"} {draft.symbol}
         </strong>
-        <span className={`mode ${paper ? "paper" : "live"}`}>{paper ? "PAPER" : "LIVE"}</span>
+        <span className={`mode ${paper ? "paper" : "live"}`} title={LADDER[trading.settings.step].note}>
+          {paper ? "PAPER" : trading.settings.step === 1 ? "LIVE · SMALL" : "LIVE"}
+        </span>
       </div>
       <dl>
+        {mood && (
+          <>
+            <dt>Market mood</dt>
+            <dd className={moodNote ? "warn" : ""}>
+              {moodText(mood)} <span className="muted">· daily</span>
+            </dd>
+          </>
+        )}
         <dt>You pay</dt>
         <dd>
           {fmt(draft.inAmount)} {draft.input.symbol} <span className="muted">≈ {usd(draft.usd)}</span>
@@ -316,7 +342,7 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
           </>
         ) : null}
       </dl>
-      {[...draft.warnings, ...local.warnings.filter((w) => w.code === "wallet_share").map((w) => w.message)]
+      {[...draft.warnings, ...local.warnings.filter((w) => w.code === "wallet_share").map((w) => w.message), ...(moodNote ? [`Market mood: ${moodNote}`] : [])]
         .filter((w, i, all) => all.indexOf(w) === i)
         .map((w) => (
           <p key={w} className="order-warning">

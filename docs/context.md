@@ -48,6 +48,13 @@ Added on 17 Dec, after the hand-over (see docs/alignment.md for where the code s
   only counts while the US market is open and the pool is deep. Trade fills the chat; the order card, rails
   and signature still apply. Share prices come from Finnhub (free key); a history of each gap is not built yet.
 
+- **Safety and testing upgrades (added 22 Dec, Josh's call):** a kill switch, a 60-second stale-price
+  block and a drawdown stop in the risk rails; a go-live ladder (paper, live at a tenth of the limits,
+  live at full limits) that unlocks by paper record, needs the user's confirmation to step up and steps
+  down by itself when live results drift; a market mood label (trending, sideways, choppy, crash) on
+  charts and order cards; and a luck check in the Lab that raises the bar with every variant tried.
+  Nothing trades on its own: no 24/7 engine.
+
 ## The insight engine (v1)
 
 Start with about 10 major tokens, one wallet-data provider and two AI models from different providers.
@@ -104,6 +111,8 @@ These are roles, not products.
 - No private keys anywhere in the backend. API keys stay server-side and out of git.
 - Model tools return data or an **unsigned** order preview. They never sign or send.
 - Risk rails are on by default: max size per trade, daily loss cap, and a warning above a set share of the wallet.
+  *Added 22 Dec:* a kill switch that blocks every order, a refusal of any price over 60 seconds old, and a
+  drawdown stop that pauses new trades (not exits) until the user resumes.
   The daily loss cap counts today's realized losses plus open losses on today's buys. A new trade is
   refused if its worst case would pass the cap: its loss at its wrong-if, or the whole trade without one.
 - The order builder refuses any order that breaks a rail. No model can override a rail.
