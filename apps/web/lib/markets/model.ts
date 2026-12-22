@@ -67,12 +67,18 @@ export function issuerOf(tags: readonly string[] | undefined): Issuer {
 }
 
 /**
- * The listed ticker a token tracks, from its symbol: issuers add a lower-case suffix to the
- * upper-case ticker ("TSLAx", "TSLAon", "BRK.Bx"). An all-caps symbol (gold tokens like PAXG) has no
- * share behind it, and pre-IPO tokens have no listed price at all, so both return null.
+ * The listed ticker a token tracks, from its symbol: xStocks and Ondo add a lower-case suffix to the
+ * upper-case ticker ("TSLAx", "TSLAon", "BRK.Bx"); Backpack uses the bare ticker ("TSLA"). Other
+ * all-caps symbols (gold tokens like PAXG) have no share behind them, and pre-IPO tokens have no
+ * listed price at all, so both return null.
  */
 export function tickerOf(symbol: string, issuer: Issuer): string | null {
   if (issuer === "prestocks") return null;
+  // Backpack lists its tokens under the bare ticker ("NVDA", "TSLA").
+  if (issuer === "backpack") {
+    const t = symbol.trim();
+    return /^[A-Z][A-Z0-9]{0,5}(?:\.[A-Z])?$/.test(t) && !NOT_SHARES.has(t) ? t : null;
+  }
   const m = /^([A-Z][A-Z0-9]{0,5}(?:\.[A-Z])?)([a-z]{1,3})$/.exec(symbol.trim());
   if (!m || NOT_SHARES.has(m[1]!)) return null;
   return m[1]!;
