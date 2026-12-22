@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/chart/*.test.ts lib/pulse/*.test.ts lib/terminal/*.test.ts lib/yield/*.test.ts lib/social/*.test.ts lib/portfolio/*.test.ts lib/coach/*.test.ts lib/journal.test.ts lib/lab/*.test.ts lib/known-tokens.test.ts"
+    "test": "node --experimental-strip-types --test lib/chart/*.test.ts lib/pulse/*.test.ts lib/terminal/*.test.ts lib/yield/*.test.ts lib/social/*.test.ts lib/portfolio/*.test.ts lib/coach/*.test.ts lib/journal.test.ts lib/lab/*.test.ts lib/known-tokens.test.ts lib/markets/*.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

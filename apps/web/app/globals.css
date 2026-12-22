@@ -976,3 +976,50 @@ button.att-option:hover { border-color: var(--border-strong); }
 .level-inputs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .level-field { width: 96px; height: 24px; padding: 0 6px; background: var(--window-bg); border: 1px solid var(--border); border-radius: 5px; color: var(--text-hi); font: 11px var(--font-num); }
 .level-field.bad { border-color: rgba(239, 95, 103, 0.6); }
+
+/* ---------- markets: tokenized stocks vs the real share ---------- */
+
+.desktop { position: relative; }
+.view-switch { display: flex; gap: 2px; margin-right: 8px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--inset-bg); }
+.view-tab { height: 20px; padding: 0 9px; border: 0; border-radius: 5px; background: none; color: var(--text-low); font-size: 12px; transition: color 120ms, background 120ms; }
+.view-tab:hover { color: var(--text-hi); }
+.view-tab.on { background: var(--active-bg); color: var(--text-hi); }
+
+.markets { position: absolute; top: 30px; left: 0; right: 0; bottom: 0; z-index: 40; overflow-y: auto; background: radial-gradient(circle, var(--bg-dot) 1px, transparent 1px) 0 0 / 28px 28px var(--bg-base); }
+.markets-inner { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; font-size: 12px; }
+.markets .fine { font-size: 11px; line-height: 1.6; color: var(--text-low); margin: 0; max-width: 900px; }
+
+.mk-summary { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.mk-stat { display: flex; flex-direction: column; gap: 4px; min-width: 150px; padding: 10px 12px; background: var(--window-bg); border: 1px solid var(--border); border-radius: 10px; }
+.mk-stat-value { display: flex; align-items: center; gap: 6px; color: var(--text-hi); font-size: 14px; }
+.mk-summary-end { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mk-note { font-size: 11px; color: var(--warn); }
+
+.mk-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 10px; background: var(--window-bg); border: 1px solid var(--border); border-radius: 10px; }
+.mk-search { flex: 1 1 180px; min-width: 140px; height: 26px; padding: 0 8px; background: var(--inset-bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12px; }
+.mk-search:focus { border-color: var(--accent-line); outline: none; }
+.mk-field { display: flex; align-items: center; gap: 6px; }
+.mk-field select { height: 26px; padding: 0 6px; background: var(--inset-bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12px; }
+.mk-toggle { display: flex; align-items: center; gap: 5px; color: var(--text-mid); font-size: 12px; }
+.mk-toggle input { accent-color: var(--accent); }
+
+.mk-table-wrap { overflow-x: auto; background: var(--window-bg); border: 1px solid var(--border); border-radius: 10px; }
+.mk-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.mk-table th { position: sticky; top: 0; padding: 7px 8px; text-align: left; font: 400 10px var(--font-num); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-low); background: var(--titlebar-bg); border-bottom: 1px solid var(--separator); white-space: nowrap; }
+.mk-table td { padding: 6px 8px; border-bottom: 1px solid var(--separator); white-space: nowrap; }
+.mk-table th.num, .mk-table td.num { text-align: right; font-family: var(--font-num); }
+.mk-table tr:hover td { background: var(--hover-bg); }
+.mk-table td strong { color: var(--text-hi); font-weight: 600; }
+.mk-name { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mk-name:hover strong { color: var(--accent); }
+.mk-star { background: none; border: 0; padding: 0 2px; color: var(--text-low); font-size: 13px; cursor: pointer; }
+.mk-star.on, .mk-star:hover { color: var(--accent); }
+.mk-status { display: inline-block; padding: 1px 6px; border-radius: 4px; font: 10px var(--font-num); text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-low); border: 1px solid var(--border); }
+.mk-status.tradable { color: var(--up); border-color: rgba(76, 195, 138, 0.35); }
+.mk-status.check { color: var(--warn); border-color: rgba(232, 195, 90, 0.35); }
+
+@media (max-width: 960px) {
+  .markets-inner { padding: 10px; }
+  .mk-stat { min-width: calc(50% - 5px); }
+  .mk-summary-end { margin-left: 0; }
+}

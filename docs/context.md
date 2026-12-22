@@ -43,6 +43,11 @@ Added on 17 Dec, after the hand-over (see docs/alignment.md for where the code s
 - **Portfolio protection and rebalancing:** fast exits to USDC and rebalance plans, as batches the user
   signs. The always-on layer alerts on drawdowns and crashes and prepares the exit; it never sells.
 
+- **Markets page (added 22 Dec, Josh's call):** the home screen lists tokenized stocks against the real
+  share price, the idea taken from another builder's markets page and rebuilt in Valine's own design. A gap
+  only counts while the US market is open and the pool is deep. Trade fills the chat; the order card, rails
+  and signature still apply. Share prices come from Finnhub (free key); a history of each gap is not built yet.
+
 ## The insight engine (v1)
 
 Start with about 10 major tokens, one wallet-data provider and two AI models from different providers.

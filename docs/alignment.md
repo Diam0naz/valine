@@ -58,6 +58,7 @@ Decided 17 Dec: keep everything built, and widen v1 (written into context.md).
 | Curated feed of quality-gated Solana tokens | **decided**; memecoin sniping and launchpads stay out |
 | MEV guard, portfolio protection, coach | ok |
 | Backtest lab, live three-average rule (spot, long-only, user signs), Pulse safety switch | ok: inside the v1 rules. Third-party notice in THIRD_PARTY_NOTICES.md |
+| Markets page (22 Dec): tokenized stocks vs the real share price, in `lib/markets` (pure, tested) and `/api/markets` | **decided**; gap history and a chat tool for it not built yet |
 
 ## 6. Missing from the v1 plan
 

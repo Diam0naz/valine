@@ -128,6 +128,27 @@ Bollinger %B, volume, and support/resistance from clustered swing highs and lows
 RSI, MACD; oscillators in bands under the candles). It can also switch the pair or timeframe. The bar
 above the chart lists what the chat drew, with remove and Clear.
 
+### Markets
+
+The home screen (switch with **Markets / Terminal** in the menu bar). It lists Solana's verified tokenized
+stocks from Jupiter's `stocks` category (xStocks, Ondo, Backpack and others) next to the real share price
+from Finnhub, and shows the gap: token price ÷ share price − 1.
+
+- **Live gap:** the US market is in its regular session, the share price is under 15 minutes old and the
+  pool holds at least $25K. Only these count in the summary.
+- **Market closed:** the gap is drift from the last close, not something to trade against.
+- **Thin pool:** under $25K of liquidity. Hidden by default.
+- **Check ratio:** a gap over 25%, which usually means the token doesn't track one share (a split, a
+  dividend ratio or a wrong match). Left out of counts and sorts.
+- **No price:** no `FINNHUB_API_KEY`, not priced yet, a pre-IPO token or no listed share.
+
+Filters: stocks or ETFs, starred tokens, issuer, gap direction and size, live gaps only, hide thin pools.
+Stars and filters stay in the browser. **Trade** charts the token in the terminal and fills the chat with
+"Buy $10 of …", so the order card, the risk rails and your signature all still apply. Nothing trades from
+this page. Finnhub's free key quotes one symbol per call, so share prices are cached and fill in about 20
+at a time; a cold server takes a few minutes to price the whole table. Logic and tests live in
+`apps/web/lib/markets/`.
+
 ### Watchers
 
 "Tell me if SOL drops below $180 and have a $20 buy ready" sets a watch (the `create_watch` tool).

@@ -7,6 +7,7 @@ import { binance } from "@/lib/chart/market";
 import { usePulse } from "@/lib/pulse/store";
 import type { WindowId } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
+import { useMarkets, type View } from "@/lib/markets/store";
 import { Settings } from "./Settings";
 import { WalletPanel } from "./WalletPanel";
 
@@ -25,6 +26,7 @@ export function MenuBar({
   open: Record<WindowId, boolean> | null;
   onToggle: (id: WindowId) => void;
 }) {
+  const view = useMarkets((s) => s.view);
   return (
     <nav className="menubar" aria-label="Valine">
       <div className="menubar-left">
@@ -34,7 +36,9 @@ export function MenuBar({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="brand-word" src="/brand/valine-wordmark-white.svg" alt="Valine" height={9} />
         </span>
+        <ViewSwitch view={view} />
         {open &&
+          view === "terminal" &&
           PANES.map((p) => (
             <button
               key={p.id}
@@ -57,6 +61,25 @@ export function MenuBar({
         <Clock />
       </div>
     </nav>
+  );
+}
+
+const VIEWS: { id: View; label: string }[] = [
+  { id: "markets", label: "Markets" },
+  { id: "terminal", label: "Terminal" },
+];
+
+/** Markets (tokenized stocks vs the real share) or the trading terminal. */
+function ViewSwitch({ view }: { view: View }) {
+  const setView = useMarkets((s) => s.setView);
+  return (
+    <span className="view-switch" role="tablist" aria-label="Screen">
+      {VIEWS.map((v) => (
+        <button key={v.id} type="button" role="tab" aria-selected={view === v.id} className={`view-tab${view === v.id ? " on" : ""}`} onClick={() => setView(v.id)}>
+          {v.label}
+        </button>
+      ))}
+    </span>
   );
 }
 
