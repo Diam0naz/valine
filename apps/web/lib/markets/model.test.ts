@@ -52,6 +52,14 @@ test("ticker strips the issuer suffix and keeps share classes", () => {
   assert.equal(tickerOf("SPYx", "xstocks"), "SPY");
 });
 
+test("Backpack tokens use the bare ticker", () => {
+  // checked against Jupiter's stocks list on 22 Dec 2026: "NVDA - Nvidia - Backpack Securities"
+  assert.equal(tickerOf("NVDA", "backpack"), "NVDA");
+  assert.equal(tickerOf("BRK.B", "backpack"), "BRK.B");
+  assert.equal(tickerOf("tSpaceX", "backpack"), null);
+  assert.equal(tickerOf("PAXG", "backpack"), null);
+});
+
 test("no ticker for pre-IPO tokens, all-caps symbols and gold", () => {
   assert.equal(tickerOf("OPENAIx", "prestocks"), null);
   assert.equal(tickerOf("PAXG", "other"), null);
