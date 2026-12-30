@@ -138,6 +138,21 @@ on this device, and the bar a result has to clear rises with each one: the defla
 (Bailey and López de Prado, 2014). A single test shows its yearly Sharpe, the bar, the variants
 tried, and "Passes the luck check" (95% or more) or "Could be luck". Logic: `apps/web/lib/lab/luck.ts`.
 
+### Walk-forward test, history check and strategy log (Lab)
+
+- **Walk-forward test:** tune on 2 years, test on the next 6 months the rule never saw, roll forward to
+  today (1 year / 3 months, then 6 / 2 months, when the history is shorter; at least 3 test windows).
+  A preset is tuned over its robustness values on each tuning stretch only; a custom rule is tested as
+  it is. The test stretches are chained into one account, with fees and spread paid in every window,
+  against holding over the same days. Logic: `apps/web/lib/lab/walkforward.ts`, mode `walkforward` in
+  `/api/lab`.
+- **History check:** years of unseen data a result needs before its score means much,
+  about (3 ÷ yearly Sharpe)² (Harvey, Liu and Zhu, 2016): a Sharpe of 1 needs 9 years, 2 needs 2.25.
+  Shown under single and walk-forward results. Logic: `historyCheck` in `apps/web/lib/lab/luck.ts`.
+- **Strategy log:** every idea tested on this device (rule, settings, token), marked survived,
+  unproven or died with the reason, newest first, with a note field and "Review with the coach".
+  Survived needs walk-forward plus the luck and history checks. Logic: `apps/web/lib/lab/log.ts`.
+
 ### Referral fee
 
 Set `JUPITER_REFERRAL_ACCOUNT` and `JUPITER_REFERRAL_FEE_BPS` (50-255, default 50) to add

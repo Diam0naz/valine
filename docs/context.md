@@ -54,6 +54,9 @@ Added on 17 Dec, after the hand-over (see docs/alignment.md for where the code s
   down by itself when live results drift; a market mood label (trending, sideways, choppy, crash) on
   charts and order cards; and a luck check in the Lab that raises the bar with every variant tried.
   Nothing trades on its own: no 24/7 engine.
+- **Lab upgrades (added 30 Dec, Josh's call):** a walk-forward test (tune on a stretch, test on the
+  next one it never saw, roll forward), a history check (years needed ≈ (3 ÷ Sharpe)²) and a strategy
+  log of every idea tested, marked survived, unproven or died with the reason.
 
 ## The insight engine (v1)
 

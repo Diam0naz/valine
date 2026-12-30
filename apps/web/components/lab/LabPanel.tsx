@@ -12,13 +12,16 @@ import {
   presetById,
   presetParams,
   specKey,
+  sweepValues as sweepValuesOf,
   type Cond,
   type CustomSpec,
   type Group,
   type RuleSpec,
 } from "@/lib/lab/rules";
 import { useLab } from "@/lib/lab/store";
-import { luckCheck, variantKey, type ReturnStats } from "@/lib/lab/luck";
+import { historyCheck, luckCheck, variantKey, type ReturnStats } from "@/lib/lab/luck";
+import { judge, logSummary, type Fate } from "@/lib/lab/log";
+import { beats } from "@/lib/lab/walkforward";
 import { ask } from "../Chat";
 import { OrderCard } from "../OrderCard";
 
@@ -48,6 +51,36 @@ interface Single extends Base {
   lookahead: { ok: true } | { ok: false; at: number };
   /** daily return stats of the unseen years, for the luck check; null when too short or flat */
   unseenStats?: ReturnStats | null;
+}
+interface WalkRow {
+  trainFrom: number;
+  testFrom: number;
+  testTo: number;
+  chosenName: string;
+  trainCalmar: number | null;
+  test: Row;
+  hold: Row;
+  /** the window's own return and holding's, not annualised: a 6-month stretch annualises into nonsense */
+  ret: number;
+  holdRet: number;
+}
+interface Walk extends Base {
+  mode: "walkforward";
+  rule: { id: string; name: string; about?: string };
+  spec: RuleSpec;
+  tuned: { label: string; values: number } | null;
+  sizes: { trainDays: number; testDays: number };
+  windows: WalkRow[];
+  metrics: Metrics;
+  equity: { time: number; value: number }[];
+  hold: { metrics: Metrics; equity: { time: number; value: number }[] };
+  madeMoney: number;
+  beatHold: number;
+  settingsChosen: number;
+  testYears: number;
+  stats: ReturnStats | null;
+  lookahead: { ok: true } | { ok: false; at: number };
+  verdict: string;
 }
 interface Compare extends Base {
   mode: "compare";
@@ -88,6 +121,8 @@ export function LabPanel() {
   const [single, setSingle] = useState<Single | null>(null);
   const [sweep, setSweep] = useState<Sweep | null>(null);
   const [compare, setCompare] = useState<Compare | null>(null);
+  const [walk, setWalk] = useState<Walk | null>(null);
+  const logIdea = useLab((s) => s.logIdea);
   const addRun = useLab((s) => s.addRun);
   const addTrials = useLab((s) => s.addTrials);
   const saved = useLab((s) => s.saved);
@@ -122,7 +157,24 @@ export function LabPanel() {
     const d = await call<Single>({ spec: s });
     if (!d) return;
     tried([d.spec], d);
+    setWalk(null);
     setSingle(d);
+    {
+      const trials = Math.max(1, useLab.getState().trials.length);
+      const luck = d.unseenStats ? luckCheck(d.unseenStats, trials) : null;
+      const years = (d.history.to - d.split) / 86_400 / 365;
+      const j = judge({
+        test: "single",
+        cagr: d.unseen.metrics.cagr,
+        beatsHold: beats(d.unseen.metrics, d.hold.unseen.metrics),
+        trades: d.unseen.metrics.trades,
+        lookaheadOk: d.lookahead.ok,
+        luckPass: luck ? luck.pass : null,
+        trials,
+        history: luck ? historyCheck(luck.sharpeYear, years) : null,
+      });
+      logIdea({ key: ideaKey(d.spec, d.token), at: Date.now(), token: d.token, name: d.rule.name, test: "single", ...j });
+    }
     addRun({
       at: Date.now(),
       rule: specKey(d.spec),
@@ -133,6 +185,31 @@ export function LabPanel() {
       unseenCalmar: d.unseen.metrics.calmar,
       unseenDays: Math.round((d.history.to - d.split) / 86_400),
     });
+  }
+
+  async function runWalk() {
+    setSweep(null);
+    const d = await call<Walk>({ spec, mode: "walkforward" });
+    if (!d) return;
+    // Every setting tuned in every window counts toward the luck check: that's how many were tried.
+    const p = spec.kind === "preset" ? presetById(spec.id) : undefined;
+    tried(d.tuned && p?.sweep && spec.kind === "preset" ? sweepAround(spec, p.sweep) : [d.spec], d);
+    setSingle(null);
+    setWalk(d);
+    const trials = Math.max(1, useLab.getState().trials.length);
+    const luck = d.stats ? luckCheck(d.stats, trials) : null;
+    const j = judge({
+      test: "walkforward",
+      cagr: d.metrics.cagr,
+      beatsHold: beats(d.metrics, d.hold.metrics),
+      trades: d.metrics.trades,
+      lookaheadOk: d.lookahead.ok,
+      luckPass: luck ? luck.pass : null,
+      trials,
+      history: luck ? historyCheck(luck.sharpeYear, d.testYears) : null,
+      windows: { n: d.windows.length, beatHold: d.beatHold },
+    });
+    logIdea({ key: ideaKey(d.spec, d.token), at: Date.now(), token: d.token, name: d.rule.name, test: "walkforward", ...j });
   }
 
   async function runSweep() {
@@ -200,6 +277,15 @@ export function LabPanel() {
             <button type="button" className="tool-button" disabled={busy || !token.trim()} onClick={() => void runTest()}>
               {busy ? "Testing…" : "Run backtest"}
             </button>
+            <button
+              type="button"
+              className="tool-button"
+              disabled={busy || !token.trim()}
+              onClick={() => void runWalk()}
+              title="Tune on a stretch, test on the next stretch it never saw, roll forward to today"
+            >
+              Walk-forward test
+            </button>
             {spec.kind === "preset" && presetById(spec.id)?.sweep && (
               <button type="button" className="tool-button" disabled={busy || !token.trim()} onClick={() => void runSweep()} title="Rerun across a range of the main setting">
                 Check robustness
@@ -209,6 +295,7 @@ export function LabPanel() {
           {error && <p className="order-error">{error}</p>}
           {sweep && <SweepResult r={sweep} />}
           {single && <Result r={single} />}
+          {walk && <WalkResult r={walk} />}
         </>
       )}
 
@@ -248,6 +335,7 @@ export function LabPanel() {
         />
       )}
 
+      <StrategyLog />
       <LiveRules />
       <p className="fine muted">
         A backtest is not a promise. The method (fit on old years, judge only on unseen ones, real costs, a look-ahead check) follows Revelio
@@ -402,6 +490,7 @@ function Result({ r }: { r: Single }) {
         </button>
       </p>
       <LuckLine r={r} />
+      <HistoryLine stats={r.unseenStats ?? null} years={(r.history.to - r.split) / 86_400 / 365} />
       <StartLive spec={r.spec} name={r.rule.name} token={r.token} />
     </section>
   );
@@ -809,6 +898,215 @@ function LiveRules() {
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------ walk-forward */
+
+/** One idea in the strategy log: rule, settings and token. Costs and the split don't make it a new idea. */
+function ideaKey(spec: RuleSpec, token: string): string {
+  return variantKey({ spec, token, costMultiplier: 0, safetySwitch: false, split: null });
+}
+
+/** The settings walk-forward tunes over, as specs, for the luck check's count. */
+function sweepAround(spec: Extract<RuleSpec, { kind: "preset" }>, key: string): RuleSpec[] {
+  const p = presetById(spec.id)!;
+  return sweepValuesOf(p, spec.params ?? presetParams(p)).map((v) => ({ ...spec, params: { ...spec.params, [key]: v } }));
+}
+
+/** The history check: years of unseen data a score this good needs before it means much. */
+function HistoryLine({ stats, years }: { stats: ReturnStats | null; years: number }) {
+  if (!stats) return null;
+  const sharpeYear = stats.sharpe * Math.sqrt(365);
+  const h = historyCheck(sharpeYear, years);
+  return (
+    <p className={`lab-luck ${h.enough ? "up" : "warn"}`}>
+      <strong>{h.enough ? "Enough history" : "Too little history"}</strong>{" "}
+      <span className="muted">
+        · {h.yearsNeeded === null ? "no positive Sharpe" : `needs about ${h.yearsNeeded.toFixed(1)} years`} · tested {years.toFixed(1)}
+      </span>
+      <br />
+      <span className="muted">{h.text} Rule of thumb: years ≈ (3 ÷ Sharpe)², after Harvey, Liu and Zhu (2016).</span>
+    </p>
+  );
+}
+
+function WalkResult({ r }: { r: Walk }) {
+  const trials = useLab((s) => s.trials.length);
+  const months = (d: number) => (d >= 360 ? `${Math.round(d / 365)} year${d >= 700 ? "s" : ""}` : `${Math.round(d / 30.4)} months`);
+  const luck = r.stats ? luckCheck(r.stats, Math.max(1, trials)) : null;
+  const rows: [string, (m: Metrics) => string][] = [
+    ["Return a year", (m) => pct(m.cagr)],
+    ["Max drawdown", (m) => pct(m.maxDrawdown)],
+    ["Calmar (return ÷ drawdown)", (m) => ratio(m.calmar)],
+    ["$10,000 became", (m) => money(m.endValue)],
+    ["Trades", (m) => String(m.trades)],
+    ["Costs paid", (m) => money(m.costsPaid)],
+  ];
+  return (
+    <section className="lab-result">
+      <div className="coach-title">
+        <strong>
+          Walk-forward · {r.rule.name} · {r.token}
+        </strong>
+        <span className="muted">
+          tune on {months(r.sizes.trainDays)}, test on the next {months(r.sizes.testDays)}, roll forward · {r.windows.length} test windows ({r.testYears.toFixed(1)} years) · costs{" "}
+          {r.costs.feeBps + r.costs.spreadBps} bps a side{r.safetySwitch ? " · safety switch on" : ""}
+        </span>
+      </div>
+      <p className="muted lab-about">
+        {r.tuned
+          ? `Each window picks the best of ${r.tuned.values} values of "${r.tuned.label}" on its tuning stretch only, then tests that pick on the stretch after it. It picked ${r.settingsChosen} different value${r.settingsChosen === 1 ? "" : "s"} across the windows${r.settingsChosen > Math.ceil(r.windows.length / 2) ? ": the best setting keeps moving, a sign there's little stable edge" : ""}.`
+          : "This rule has no setting to tune, so it's tested as it is on each window in turn."}
+      </p>
+      {r.warnings.map((w) => (
+        <p key={w} className="order-warning">
+          {w}
+        </p>
+      ))}
+      <table className="yield-table lab-table">
+        <thead>
+          <tr>
+            <th />
+            <th className="num">Test windows, chained</th>
+            <th className="num">Hold, same days</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, f]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td className="num">
+                <strong>{f(r.metrics)}</strong>
+              </td>
+              <td className="num">{f(r.hold.metrics)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Curve a={r.equity} b={r.hold.equity} />
+      <table className="yield-table lab-table lab-windows">
+        <thead>
+          <tr>
+            <th>Test window</th>
+            {r.tuned && <th>Picked</th>}
+            <th className="num">Return</th>
+            <th className="num">Hold</th>
+            <th className="num">Max DD</th>
+            <th className="num">Beat hold</th>
+          </tr>
+        </thead>
+        <tbody>
+          {r.windows.map((w) => {
+            const win = beatsRow(w.test, w.hold);
+            return (
+              <tr key={w.testFrom}>
+                <td className="muted">
+                  {day(w.testFrom)} to {day(w.testTo)}
+                </td>
+                {r.tuned && <td>{w.chosenName}</td>}
+                <td className={`num ${w.ret > 0 ? "up" : "down"}`}>{pct(w.ret)}</td>
+                <td className="num muted">{pct(w.holdRet)}</td>
+                <td className="num">{pct(w.test.maxDrawdown)}</td>
+                <td className={`num ${win ? "up" : "down"}`}>{win ? "yes" : "no"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="lab-verdict">
+        {r.verdict} {r.lookahead.ok ? "Look-ahead check passed." : `Look-ahead check FAILED at ${day(r.lookahead.at)}: the rule reads data it couldn't have had.`}{" "}
+        <button
+          type="button"
+          className="link"
+          onClick={() =>
+            ask(
+              `Explain this walk-forward test like a coach: ${r.rule.name} on ${r.token}, tuned on ${months(r.sizes.trainDays)} and tested on the next ${months(r.sizes.testDays)}, ${r.windows.length} windows. Chained test windows: ${pct(r.metrics.cagr)} a year, ${pct(r.metrics.maxDrawdown)} max drawdown, ${r.metrics.trades} trades. Holding the same days: ${pct(r.hold.metrics.cagr)}, ${pct(r.hold.metrics.maxDrawdown)}. Beat holding in ${r.beatHold} of ${r.windows.length} windows; ${r.settingsChosen} different settings picked. What does it show, and what would make me drop it?`,
+            )
+          }
+        >
+          Explain this
+        </button>
+      </p>
+      {luck ? (
+        <p className={`lab-luck ${luck.pass ? "up" : "warn"}`}>
+          <strong>{luck.pass ? "Passes the luck check" : "Could be luck"}</strong>{" "}
+          <span className="muted">
+            · Sharpe {luck.sharpeYear.toFixed(2)}/yr vs a bar of {luck.barYear.toFixed(2)} · {luck.trials} variant{luck.trials === 1 ? "" : "s"} tried on this device
+          </span>
+        </p>
+      ) : (
+        <p className="lab-luck muted">Luck check: not enough test days to judge.</p>
+      )}
+      <HistoryLine stats={r.stats} years={r.testYears} />
+      <StartLive spec={r.spec} name={r.rule.name} token={r.token} />
+    </section>
+  );
+}
+
+/** beats() reads only cagr and calmar, which a Row has. */
+const beatsRow = (a: Row, b: Row) => beats(a as Metrics, b as Metrics);
+
+/* ------------------------------------------------------ strategy log */
+
+const FATE_LABEL: Record<Fate, string> = { survived: "Survived", unproven: "Unproven", died: "Died" };
+
+/** Every idea tested on this device, what became of it and why. Newest first. */
+function StrategyLog() {
+  const log = useLab((s) => s.log);
+  const setNote = useLab((s) => s.setLogNote);
+  const remove = useLab((s) => s.removeLog);
+  const [all, setAll] = useState(false);
+  if (!log.length) return null;
+  const count = (f: Fate) => log.filter((x) => x.fate === f).length;
+  const shown = all ? log : log.slice(0, 8);
+  return (
+    <section className="lab-log">
+      <div className="coach-title">
+        <strong>Strategy log</strong>
+        <span className="muted">
+          {log.length} idea{log.length === 1 ? "" : "s"} · {count("survived")} survived · {count("unproven")} unproven · {count("died")} died
+        </span>
+      </div>
+      <ul>
+        {shown.map((x) => (
+          <li key={x.key}>
+            <div className="lab-log-row">
+              <span className={`lab-fate ${x.fate}`}>{FATE_LABEL[x.fate]}</span>
+              <strong>{x.name}</strong>
+              <span className="muted">
+                · {x.token} · {x.test === "walkforward" ? "walk-forward" : "single split"} · {new Date(x.at).toISOString().slice(0, 10)}
+              </span>
+              <button type="button" className="link" onClick={() => remove(x.key)} title="Remove from the log">
+                Remove
+              </button>
+            </div>
+            <p className="muted">{x.reason}</p>
+            <input
+              className="lab-log-note"
+              defaultValue={x.note ?? ""}
+              placeholder="Your note: what you expected, what you'll try next"
+              maxLength={280}
+              onBlur={(e) => setNote(x.key, e.target.value.trim())}
+            />
+          </li>
+        ))}
+      </ul>
+      <div className="lab-actions">
+        {log.length > 8 && (
+          <button type="button" className="link" onClick={() => setAll(!all)}>
+            {all ? "Show fewer" : `Show all ${log.length}`}
+          </button>
+        )}
+        <button
+          type="button"
+          className="link"
+          onClick={() => ask(`Be my coach and review my strategy log. ${logSummary(log)}\nWhat patterns do you see in what died, and what's the one idea worth testing next?`)}
+        >
+          Review with the coach
+        </button>
+      </div>
     </section>
   );
 }

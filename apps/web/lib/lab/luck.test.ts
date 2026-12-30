@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { luckCheck, luckyBar, normCdf, normInv, returnStats, variantKey } from "./luck.ts";
+import { historyCheck, luckCheck, luckyBar, normCdf, normInv, returnStats, variantKey, yearsNeeded } from "./luck.ts";
 
 test("normal CDF and its inverse agree with known values", () => {
   assert.ok(Math.abs(normCdf(0) - 0.5) < 1e-7);
@@ -51,4 +51,20 @@ test("variant keys change with any setting that changes the test", () => {
   assert.notEqual(variantKey(base), variantKey({ ...base, spec: { kind: "preset", id: "x", params: { a: 2 } } }));
   assert.notEqual(variantKey(base), variantKey({ ...base, costMultiplier: 2 }));
   assert.notEqual(variantKey(base), variantKey({ ...base, split: 123 }));
+});
+
+test("history check: years needed is (3 ÷ Sharpe)², matching 9 years at 1 and 2.25 at 2", () => {
+  assert.equal(yearsNeeded(1), 9);
+  assert.equal(yearsNeeded(2), 2.25);
+  assert.equal(yearsNeeded(0.5), 36);
+  assert.equal(yearsNeeded(0), null);
+  assert.equal(yearsNeeded(-1), null);
+});
+
+test("history check: enough only when the test covered the years needed", () => {
+  assert.equal(historyCheck(2, 3).enough, true);
+  assert.equal(historyCheck(2, 2).enough, false);
+  assert.equal(historyCheck(1, 5).enough, false);
+  assert.match(historyCheck(1, 5).text, /about 9\.0 years/);
+  assert.equal(historyCheck(-0.3, 20).enough, false, "a losing result never has enough history");
 });

@@ -114,3 +114,38 @@ export function luckCheck(stats: ReturnStats, trials: number, periodsPerYear = 3
 export function variantKey(v: { spec: unknown; token: string; costMultiplier: number; safetySwitch: boolean; split?: number | null }): string {
   return JSON.stringify([v.spec, v.token.toUpperCase(), v.costMultiplier, v.safetySwitch, v.split ?? null]);
 }
+
+// The history check (added 30 Dec): how many years of unseen data a result needs before its score
+// means much. A Sharpe measured over Y years has a t-statistic of about Sharpe × √Y; Harvey, Liu and
+// Zhu ("…and the Cross-Section of Expected Returns", 2016) argue a new finding should clear 3, so
+//   years needed ≈ (3 ÷ annual Sharpe)²
+// A Sharpe of 1 needs about 9 years, 2 needs about 2.25. Most young Solana tokens fall short, which
+// is the point: a short history can't tell a real edge from a good run.
+
+export const T_NEEDED = 3;
+
+export interface HistoryCheck {
+  /** years of unseen data a result with this Sharpe needs; null when the Sharpe isn't positive */
+  yearsNeeded: number | null;
+  yearsTested: number;
+  enough: boolean;
+  text: string;
+}
+
+/** Years of data a result with annual Sharpe `sharpeYear` needs, or null when it isn't positive. */
+export function yearsNeeded(sharpeYear: number): number | null {
+  return sharpeYear > 0 ? (T_NEEDED / sharpeYear) ** 2 : null;
+}
+
+export function historyCheck(sharpeYear: number, yearsTested: number): HistoryCheck {
+  const need = yearsNeeded(sharpeYear);
+  const y = (x: number) => (x >= 10 ? Math.round(x).toString() : x.toFixed(1));
+  if (need === null) {
+    return { yearsNeeded: null, yearsTested, enough: false, text: `No positive Sharpe on the unseen data, so no amount of history would make this score meaningful.` };
+  }
+  const enough = yearsTested >= need;
+  const text = enough
+    ? `Enough history: at a Sharpe of ${sharpeYear.toFixed(2)} a year, a score needs about ${y(need)} years of unseen data to mean much, and this test had ${y(yearsTested)}.`
+    : `Too little history to trust: at a Sharpe of ${sharpeYear.toFixed(2)} a year, a score needs about ${y(need)} years of unseen data to mean much, and this test had ${y(yearsTested)}.`;
+  return { yearsNeeded: need, yearsTested, enough, text };
+}

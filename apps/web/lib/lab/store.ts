@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Prepared } from "@/components/watchers";
 import type { CustomSpec, RuleSpec } from "./rules";
+import { addToLog, type LogEntry } from "./log";
 
 /** A finished lab run, for the history list and the coach's lessons. */
 export interface LabRun {
@@ -46,6 +47,11 @@ interface LabState {
   /** every distinct rule variant tested on this device (lib/lab/luck variantKey), for the luck check */
   trials: string[];
   addTrials: (keys: string[]) => void;
+  /** the strategy log: every idea tested, what became of it and why (lib/lab/log) */
+  log: LogEntry[];
+  logIdea: (e: LogEntry) => void;
+  setLogNote: (key: string, note: string) => void;
+  removeLog: (key: string) => void;
   addRun: (r: LabRun) => void;
   addLive: (r: LiveRule) => void;
   updateLive: (id: string, patch: Partial<LiveRule>) => void;
@@ -61,6 +67,10 @@ export const useLab = create<LabState>()(
       live: [],
       saved: [],
       trials: [],
+      log: [],
+      logIdea: (e) => set((s) => ({ log: addToLog(s.log, e) })),
+      setLogNote: (key, note) => set((s) => ({ log: s.log.map((x) => (x.key === key ? { ...x, note: note.slice(0, 280) || undefined } : x)) })),
+      removeLog: (key) => set((s) => ({ log: s.log.filter((x) => x.key !== key) })),
       addTrials: (keys) =>
         set((s) => {
           const add = keys.filter((k) => !s.trials.includes(k));
@@ -77,7 +87,7 @@ export const useLab = create<LabState>()(
       name: "valine.lab",
       version: 2,
       // A prepared card holds a quote that goes stale; don't keep it across reloads.
-      partialize: (s) => ({ runs: s.runs, saved: s.saved, trials: s.trials, live: s.live.map(({ prepared: _p, ...rest }) => rest) }),
+      partialize: (s) => ({ runs: s.runs, saved: s.saved, trials: s.trials, log: s.log, live: s.live.map(({ prepared: _p, ...rest }) => rest) }),
       // Version 1 only knew the three-average rule, counted in steps of a third.
       migrate: (old, version) => {
         const o = (old ?? {}) as { runs?: LabRun[]; live?: Record<string, unknown>[]; saved?: CustomSpec[] };
@@ -90,7 +100,7 @@ export const useLab = create<LabState>()(
           }));
           o.runs = (o.runs ?? []).map((r) => ({ ...r, name: r.name ?? r.rule }));
         }
-        return { runs: o.runs ?? [], live: (o.live ?? []) as unknown as LiveRule[], saved: o.saved ?? [], trials: [] };
+        return { runs: o.runs ?? [], live: (o.live ?? []) as unknown as LiveRule[], saved: o.saved ?? [], trials: [], log: [] };
       },
     },
   ),
