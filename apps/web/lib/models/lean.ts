@@ -14,6 +14,7 @@ const RULES: { tools: string[]; re: RegExp }[] = [
   { tools: ["review_trades"], re: /\b(review|my trades|how (are|is) my|journal|p&l|pnl|performance)\b/i },
   { tools: ["run_backtest", "read_strategy_log"], re: /\b(backtest|test (it|this|that|the|a|my)|would .* have|walk.?forward|strategy|rule works?|what should i test)\b/i },
   { tools: ["save_lab_rule", "run_backtest"], re: /\b(my rules?|a rule|this rule|set (up )?(a |my |the )?(rule|strategy)|save (it|this|the|my)|to (the|my) lab|in the lab|entry (rule|condition)|exit (rule|condition)|stop.?loss|take.?profit|my (strategy|system|setup)|set (this|it) up)\b/i },
+  { tools: ["remember_note"], re: /\b(remember|note (that|this)|keep in mind|don'?t forget|from now on|i (always|never|usually|prefer)|my rule is|lesson)\b/i },
   { tools: ["arm_plan"], re: /\b(if it (breaks|crosses|hits|loses)|arm|trigger|when it (breaks|crosses|hits))\b/i },
   { tools: ["prepare_portfolio_plan"], re: /\b(portfolio|rebalance|get me out|save my funds|stables?|move to usdc|exit|crash|holdings)\b/i },
   { tools: ["get_feed"], re: /\b(feed|news|brief|what'?s moving|headlines?)\b/i },
@@ -40,7 +41,7 @@ export function pickTools(text: string): string[] {
 }
 
 /** Sections every slim prompt keeps, by the start of their heading line. */
-const ALWAYS = ["Data:", "Orders:", "The terminal"];
+const ALWAYS = ["Data:", "Orders:", "The terminal", "Memory"];
 
 /**
  * The instructions cut to what these tools need: the opening, every section that names one of the

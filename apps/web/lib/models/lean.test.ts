@@ -59,3 +59,7 @@ test("asking to set up a rule offers the save and test tools", () => {
   const t = pickTools("set this up as a rule in my lab");
   assert.ok(t.includes("save_lab_rule") && t.includes("run_backtest"));
 });
+
+test("asking to remember something offers the memory tool", () => {
+  assert.ok(pickTools("remember that I never trade memecoins on weekends").includes("remember_note"));
+});

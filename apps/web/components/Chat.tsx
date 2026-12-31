@@ -13,6 +13,8 @@ import type { ChatPicture, CurvePoint } from "@/lib/chat-pictures";
 import type { LabRunRecord } from "@/lib/lab/log";
 import { useLab } from "@/lib/lab/store";
 import { describeCustom, parseCustom, type CustomSpec } from "@/lib/lab/rules";
+import { noteFromText, notesFromJournal, notesFromLabLog, recall } from "@/lib/memory/graph";
+import { useMemory } from "@/lib/memory/store";
 import type { OverlayRequest } from "@/lib/yield/model";
 import { AttachModal, MAX_ATTACHMENTS, toAttachment, type ChatAttachment } from "./AttachModal";
 import { ChatInput } from "./ChatInput";
@@ -35,12 +37,22 @@ type Turn = {
   overlays?: OverlayRequest[];
   /** the user's own rules this reply saved to the Lab */
   rules?: CustomSpec[];
+  /** notes this reply kept on the device */
+  notes?: string[];
   /** pictures under a reply: chart snapshots taken here, and backtest curves */
   pictures?: Shown[];
 };
 
 /** A picture as shown: a snapshot becomes an image; a curve is drawn here. */
 type Shown = { kind: "image"; src: string; caption: string } | Extract<ChatPicture, { kind: "curve" }>;
+
+/** Messages sent with each question: the recent end, starting with the user (the server takes at most 40). */
+const SENT_TURNS = 30;
+function recent<T extends { role: string }>(turns: T[]): T[] {
+  let out = turns.slice(-SENT_TURNS);
+  while (out.length > 1 && out[0]!.role !== "user") out = out.slice(1);
+  return out;
+}
 
 /** The Lab as the chat sees it: how many variants this device tried, and the newest strategy log entries. */
 function labDigest() {
@@ -86,7 +98,28 @@ export function Chat() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const { tradeContext, journalDigest } = useTrading();
+  const { tradeContext, journalDigest, journal } = useTrading();
+
+  // The conversation survives a reload: its words, kept on the device (lib/memory/store).
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current) return;
+    restored.current = true;
+    const saved = useMemory.getState().turns;
+    if (saved.length) setTurns((t) => (t.length ? t : saved));
+  }, []);
+  useEffect(() => {
+    if (!restored.current) return;
+    useMemory.getState().setTurns(turns.map(({ role, content, model }) => ({ role, content, ...(model && { model }) })));
+  }, [turns]);
+
+  /** The two or three notes that bear on this message, from the graph on the device. No model call. */
+  function memoryFor(text: string): string[] {
+    const term = useTerminal.getState();
+    const symbol = term.panes[term.activePane]?.symbol;
+    const notes = [...useMemory.getState().notes, ...notesFromJournal(journal), ...notesFromLabLog(useLab.getState().log)];
+    return recall(notes, { text, tokens: symbol ? [symbol] : [] }, Date.now()).map((n) => n.text);
+  }
   const { addWatches } = useWatchers();
 
   // The draft survives a reload.
@@ -171,7 +204,8 @@ export function Chat() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          messages: next.map(({ role, content }) => ({ role, content })),
+          messages: recent(next).map(({ role, content }) => ({ role, content })),
+          memory: memoryFor(content),
           ...(sentImages.length && { images: sentImages.map(({ mimeType, data }) => ({ mimeType, data })) }),
           trade: tradeContext(),
           journal: journalDigest(),
@@ -193,6 +227,7 @@ export function Chat() {
         overlays?: OverlayRequest[];
         labRuns?: LabRunRecord[];
         labRules?: unknown[];
+        notes?: { text?: unknown; tags?: unknown }[];
         pictures?: ChatPicture[];
         error?: string;
       };
@@ -216,6 +251,15 @@ export function Chat() {
         if ("error" in c) continue;
         useLab.getState().saveCustom(c);
         rules.push(c);
+      }
+      // Notes the user asked the chat to keep go in the device memory, in their words.
+      const kept: string[] = [];
+      for (const raw of data.notes ?? []) {
+        const tags = Array.isArray(raw.tags) ? raw.tags.filter((t): t is string => typeof t === "string") : [];
+        const n = typeof raw.text === "string" ? noteFromText(raw.text, Date.now(), tags) : null;
+        if (!n) continue;
+        useMemory.getState().addNotes([n]);
+        kept.push(n.text);
       }
       // Chart changes go on screen first, so a picture of the chart shows what the reply drew.
       const term = useTerminal.getState();
@@ -241,6 +285,7 @@ export function Chat() {
           plans: data.plans,
           overlays: data.overlays,
           ...(rules.length && { rules }),
+          ...(kept.length && { notes: kept }),
           ...(pictures.length && { pictures }),
         },
       ]);
@@ -346,6 +391,22 @@ export function Chat() {
               <p key={w.id} className="watch-set">
                 Watching {w.symbol} {w.direction} ${w.level}
                 {w.order ? `, ${w.order.side} order ready when it fires` : ""}. See Watchers.
+              </p>
+            ))}
+            {t.notes?.map((n) => (
+              <p key={n} className="watch-set">
+                Noted on this device: {n}{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    const term = useTerminal.getState();
+                    term.setActivityTab("coach");
+                    term.setOpen("activity", true);
+                  }}
+                >
+                  See what Valine remembers
+                </button>
               </p>
             ))}
             {t.rules?.map((r) => (

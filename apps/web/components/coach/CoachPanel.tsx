@@ -9,6 +9,8 @@ import { todaysContext, useCoach } from "@/lib/coach/store";
 import { isExit } from "@/lib/portfolio/model";
 import { useSocial } from "@/lib/social/store";
 import { useLab } from "@/lib/lab/store";
+import { notesFromJournal, notesFromLabLog } from "@/lib/memory/graph";
+import { useMemory } from "@/lib/memory/store";
 import { useRecord } from "@/lib/pulse/record-store";
 import { vsHold, type VsHold } from "@/lib/coach/vs-hold";
 import { useWatchers } from "../watchers";
@@ -151,6 +153,7 @@ export function CoachPanel() {
         </ol>
       </section>
 
+      <MemorySection />
       <section className="coach-settings">
         <label>
           <input type="checkbox" checked={coach.enabled} onChange={(e) => coach.setEnabled(e.target.checked)} /> Coach mode: order cards ask for
@@ -338,6 +341,63 @@ function VsHoldSection() {
           {r.mine > r.hold ? "So far your picks add something over holding." : "So far, holding SOL would have done better: worth knowing before you size up."}
         </p>
       )}
+    </section>
+  );
+}
+
+/**
+ * What Valine remembers, on this device only: notes you asked the chat to keep (you can delete them),
+ * plus what it reads from your reviewed trades and strategy log. The chat sends the two or three that
+ * bear on a message with it; nothing here leaves the device otherwise.
+ */
+function MemorySection() {
+  const notes = useMemory((s) => s.notes);
+  const removeNote = useMemory((s) => s.removeNote);
+  const clearNotes = useMemory((s) => s.clearNotes);
+  const { journal } = useTrading();
+  const log = useLab((s) => s.log);
+  const fromTrades = notesFromJournal(journal).length;
+  const fromLab = notesFromLabLog(log).length;
+  return (
+    <section>
+      <div className="coach-title">
+        <strong>What Valine remembers</strong>
+        <span className="muted">kept on this device; the chat reads the few that bear on each message</span>
+      </div>
+      {notes.length === 0 ? (
+        <p className="muted">
+          Nothing in your words yet. Tell the chat &ldquo;remember that &hellip;&rdquo; and it keeps the note here.
+        </p>
+      ) : (
+        <ul className="memory-list">
+          {notes.map((n) => (
+            <li key={n.id}>
+              <span>{n.text}</span>
+              {n.tags.length > 0 && <span className="muted"> · {n.tags.join(", ")}</span>}{" "}
+              <button type="button" className="link" onClick={() => removeNote(n.id)}>
+                Forget
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted">
+        Also read from your records: {fromTrades} reviewed {fromTrades === 1 ? "trade" : "trades"} and {fromLab} {fromLab === 1 ? "idea" : "ideas"} in the strategy log.
+        {notes.length > 0 && (
+          <>
+            {" "}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                if (window.confirm("Forget every note you asked Valine to keep? Your trades and strategy log stay.")) clearNotes();
+              }}
+            >
+              Forget all my notes
+            </button>
+          </>
+        )}
+      </p>
     </section>
   );
 }
