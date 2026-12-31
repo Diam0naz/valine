@@ -33,7 +33,7 @@ function both(rule: Rule, s: Setup) {
   return { fitted, unseen };
 }
 
-const row = (m: Metrics) => ({ cagr: m.cagr, maxDrawdown: m.maxDrawdown, calmar: m.calmar, trades: m.trades, winRate: m.winRate, exposure: m.exposure, endValue: m.endValue });
+const row = (m: Metrics) => ({ cagr: m.cagr, maxDrawdown: m.maxDrawdown, calmar: m.calmar, trades: m.trades, winRate: m.winRate, exposure: m.exposure, endValue: m.endValue, avgTrade: m.avgTrade, payoff: m.payoff });
 
 /**
  * POST { spec, token, split?, costMultiplier?, safetySwitch?, mode? }

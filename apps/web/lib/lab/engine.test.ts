@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUY_AND_HOLD, lookaheadCheck, run, type Bar, type Rule } from "./engine.ts";
+import { BUY_AND_HOLD, lookaheadCheck, run, tradeStats, type Bar, type Rule } from "./engine.ts";
 import { THREE_AVERAGES, WEAK_CLOSE, ibs, threeAverageSteps } from "./rules.ts";
 
 const DAY = 86_400;
@@ -89,4 +89,19 @@ test("safety switch: stays out while the paper record of the last trips is a los
   assert.ok(guarded.metrics.endValue > plain.metrics.endValue, "the switch cut the losing trades");
   assert.ok(guarded.switchedOffDays > 0);
   assert.ok(guarded.metrics.trades < plain.metrics.trades);
+});
+
+test("trade stats: a rule that wins 1 time in 10 but wins big still shows a profit per trade", () => {
+  const trips = [{ ret: 0.9 }, ...Array.from({ length: 9 }, () => ({ ret: -0.08 }))];
+  const s = tradeStats(trips);
+  assert.equal(s.roundTrips, 10);
+  assert.ok(Math.abs(s.avgTrade! - 0.018) < 1e-9, "(0.9 - 0.72) / 10");
+  assert.ok(Math.abs(s.payoff! - 11.25) < 1e-9);
+  assert.ok(Math.abs(s.breakEvenWinRate! - 1 / 12.25) < 1e-9, "needs only about 8% wins");
+});
+
+test("trade stats: no losses or no wins leave the payoff unknown, never infinite", () => {
+  assert.equal(tradeStats([{ ret: 0.1 }]).payoff, null);
+  assert.equal(tradeStats([{ ret: -0.1 }]).payoff, null);
+  assert.equal(tradeStats([]).avgTrade, null);
 });

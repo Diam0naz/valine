@@ -25,7 +25,7 @@ import { beats } from "@/lib/lab/walkforward";
 import { ask } from "../Chat";
 import { OrderCard } from "../OrderCard";
 
-type Row = Pick<Metrics, "cagr" | "maxDrawdown" | "calmar" | "trades" | "winRate" | "exposure" | "endValue">;
+type Row = Pick<Metrics, "cagr" | "maxDrawdown" | "calmar" | "trades" | "winRate" | "exposure" | "endValue" | "avgTrade" | "payoff">;
 interface Side {
   metrics: Metrics;
   equity: { time: number; value: number }[];
@@ -97,6 +97,13 @@ interface Sweep extends Base {
 }
 
 const pct = (x: number | null | undefined, d = 1) => (x === null || x === undefined ? "—" : `${(x * 100).toFixed(d)}%`);
+/** a return with its sign: "+1.8%", "-0.4%" */
+const signedPct = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${x > 0 ? "+" : ""}${(x * 100).toFixed(2)}%`);
+/** average win and average loss, and how many losses one win pays for */
+const winLoss = (m: Metrics) =>
+  m.avgWin === null && m.avgLoss === null
+    ? "—"
+    : `${signedPct(m.avgWin)} / ${signedPct(m.avgLoss)}${m.payoff !== null ? ` (${m.payoff.toFixed(1)}×)` : ""}`;
 const ratio = (x: number | null | undefined) => (x === null || x === undefined ? "—" : x.toFixed(2));
 const day = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 const money = (x: number) => `$${Math.round(x).toLocaleString("en-US")}`;
@@ -430,6 +437,9 @@ function Result({ r }: { r: Single }) {
     ["$10,000 became", (m) => money(m.endValue)],
     ["Trades", (m) => String(m.trades)],
     ["Winning round trips", (m) => pct(m.winRate, 0)],
+    ["Profit per round trip", (m) => signedPct(m.avgTrade)],
+    ["Average win / average loss", winLoss],
+    ["Win rate needed to break even", (m) => pct(m.breakEvenWinRate, 0)],
     ["Days in the market", (m) => pct(m.exposure, 0)],
     ["Costs paid", (m) => money(m.costsPaid)],
   ];
@@ -482,13 +492,14 @@ function Result({ r }: { r: Single }) {
           className="link"
           onClick={() =>
             ask(
-              `Explain this backtest like a coach: ${r.rule.name} on ${r.token}. Fitted years: ${pct(r.fitted.metrics.cagr)} a year, ${pct(r.fitted.metrics.maxDrawdown)} max drawdown. Unseen years: ${pct(r.unseen.metrics.cagr)} a year, ${pct(r.unseen.metrics.maxDrawdown)} drawdown, ${r.unseen.metrics.trades} trades. Holding: ${pct(r.hold.unseen.metrics.cagr)}, ${pct(r.hold.unseen.metrics.maxDrawdown)}. Warnings: ${r.warnings.join(" ") || "none"}. What does it show, what doesn't it, and what would prove the rule doesn't work?`,
+              `Explain this backtest like a coach: ${r.rule.name} on ${r.token}. Fitted years: ${pct(r.fitted.metrics.cagr)} a year, ${pct(r.fitted.metrics.maxDrawdown)} max drawdown. Unseen years: ${pct(r.unseen.metrics.cagr)} a year, ${pct(r.unseen.metrics.maxDrawdown)} drawdown, ${r.unseen.metrics.trades} trades, ${pct(r.unseen.metrics.winRate, 0)} of round trips won, ${signedPct(r.unseen.metrics.avgTrade)} profit per round trip, average win ${signedPct(r.unseen.metrics.avgWin)} vs average loss ${signedPct(r.unseen.metrics.avgLoss)}. Holding: ${pct(r.hold.unseen.metrics.cagr)}, ${pct(r.hold.unseen.metrics.maxDrawdown)}. Warnings: ${r.warnings.join(" ") || "none"}. What does it show, what doesn't it, and what would prove the rule doesn't work?`,
             )
           }
         >
           Explain this
         </button>
       </p>
+      <PayoffLine m={r.unseen.metrics} />
       <LuckLine r={r} />
       <HistoryLine stats={r.unseenStats ?? null} years={(r.history.to - r.split) / 86_400 / 365} />
       <StartLive spec={r.spec} name={r.rule.name} token={r.token} />
@@ -942,6 +953,10 @@ function WalkResult({ r }: { r: Walk }) {
     ["Calmar (return ÷ drawdown)", (m) => ratio(m.calmar)],
     ["$10,000 became", (m) => money(m.endValue)],
     ["Trades", (m) => String(m.trades)],
+    ["Winning round trips", (m) => pct(m.winRate, 0)],
+    ["Profit per round trip", (m) => signedPct(m.avgTrade)],
+    ["Average win / average loss", winLoss],
+    ["Win rate needed to break even", (m) => pct(m.breakEvenWinRate, 0)],
     ["Costs paid", (m) => money(m.costsPaid)],
   ];
   return (
@@ -1029,6 +1044,7 @@ function WalkResult({ r }: { r: Walk }) {
           Explain this
         </button>
       </p>
+      <PayoffLine m={r.metrics} />
       {luck ? (
         <p className={`lab-luck ${luck.pass ? "up" : "warn"}`}>
           <strong>{luck.pass ? "Passes the luck check" : "Could be luck"}</strong>{" "}
@@ -1109,4 +1125,24 @@ function StrategyLog() {
       </div>
     </section>
   );
+}
+
+/**
+ * Win rate isn't the score (added 31 Dec): a rule that wins rarely can still pay when each win covers
+ * several losses, and one that wins often can lose. One line on which this is.
+ */
+function PayoffLine({ m }: { m: Metrics }) {
+  if (m.winRate === null || m.avgTrade === null || m.roundTrips < 3) return null;
+  const won = pct(m.winRate, 0);
+  const need = m.breakEvenWinRate !== null ? pct(m.breakEvenWinRate, 0) : null;
+  const pays = m.payoff !== null ? `each win paid for ${m.payoff.toFixed(1)} losses` : null;
+  const text =
+    m.avgTrade > 0
+      ? m.winRate < 0.5
+        ? `Won only ${won} of round trips but made ${signedPct(m.avgTrade)} per round trip: ${pays ?? "the wins were big"}${need ? `, so it needed just ${need} to break even` : ""}.`
+        : `Won ${won} of round trips and made ${signedPct(m.avgTrade)} per round trip${need ? `; it needed ${need} to break even` : ""}.`
+      : m.winRate >= 0.5
+        ? `Won ${won} of round trips yet lost ${signedPct(m.avgTrade)} per round trip: the losses were bigger than the wins${need ? `, so it needed ${need} to break even` : ""}.`
+        : `Won ${won} of round trips and lost ${signedPct(m.avgTrade)} per round trip${need ? `; it needed ${need} to break even` : ""}.`;
+  return <p className={`lab-luck ${m.avgTrade > 0 ? "up" : "warn"}`}><strong>Per trade</strong> <span className="muted">{text}</span></p>;
 }
