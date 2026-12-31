@@ -2,7 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { runClaude } from "./claude";
 import { runGemini } from "./gemini";
-import { ModelHealth, classify, rank, scenarioOf, type Candidate, type FailureKind, type ProviderId, type Scenario } from "./models/catalog";
+import { ModelHealth, SKIP_WHILE_RESTING, classify, rank, scenarioOf, type Candidate, type FailureKind, type ProviderId, type Scenario } from "./models/catalog";
 import { COMPAT, ProviderError, runCompat } from "./models/openai-compat";
 import { candidates } from "./models/sources";
 import type { JournalDigest, OrderDraft, TradeContext, Watch } from "./order-types";
@@ -134,6 +134,8 @@ export async function chat(
   for (const c of order) {
     if (tries >= MAX_TRIES || deadline - Date.now() < 3_000) break;
     if (refused.has(c.provider)) continue;
+    // A model whose quota is spent, or that refused this size, won't answer seconds later: don't wait on it.
+    if (c.resting && c.record.lastFailure && SKIP_WHILE_RESTING.has(c.record.lastFailure)) continue;
     tries++;
     // A fresh context per try: nothing from a failed try leaks into the next answer.
     const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], pictures: [] };
@@ -175,7 +177,7 @@ export async function chat(
     console.error("[chat] every provider refused its key: check the API keys on the server.");
     throw new ChatError(FRIENDLY.notSetUp, 503);
   }
-  throw new ChatError([...kinds].some((k) => k === "rate" || k === "busy" || k === "not_free") ? FRIENDLY.busy : FRIENDLY.failed, 503);
+  throw new ChatError([...kinds].some((k) => k === "rate" || k === "busy" || k === "not_free" || k === "quota" || k === "too_large") || !attempts.length ? FRIENDLY.busy : FRIENDLY.failed, 503);
 }
 
 /** The ranking as it stands, for the status page: no keys, only names and records. */

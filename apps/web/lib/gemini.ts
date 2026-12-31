@@ -15,7 +15,7 @@ import { ProviderError } from "./models/openai-compat";
 // try when it fails, is the router's job (lib/models/catalog, lib/chat.ts): this runs one model.
 
 /** One call may take this long before the model counts as hung. */
-const CALL_TIMEOUT_MS = 30_000;
+const CALL_TIMEOUT_MS = 22_000;
 
 /** Tool rounds per message. */
 const MAX_ROUNDS = 4;

@@ -82,3 +82,13 @@ test("errors are sorted by status and message", () => {
   assert.equal(classify(404, "model not found"), "unsupported");
   assert.equal(classify(400, "bad request"), "other");
 });
+
+test("a spent free quota and a request over the size limit are sorted apart from no free tier", () => {
+  // What Gemini and Groq actually said on Dec 31.
+  assert.equal(classify(429, "You exceeded your current quota, please check your plan and billing details."), "quota");
+  assert.equal(
+    classify(413, "Request too large for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Requested 8485, please reduce your message size and try again. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"),
+    "too_large",
+  );
+  assert.equal(classify(429, "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"), "not_free");
+});

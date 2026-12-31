@@ -57,6 +57,10 @@ export type FailureKind =
   | "not_free"
   /** rate limited for now */
   | "rate"
+  /** the free quota is used up for a while (often until the day resets) */
+  | "quota"
+  /** the request is bigger than this model's free limit allows */
+  | "too_large"
   /** overloaded, timed out or a server error */
   | "busy"
   /** the model can't take the request (tools, images) */
@@ -68,6 +72,8 @@ export const REST_MS: Record<FailureKind, number> = {
   auth: 60 * 60_000,
   not_free: 6 * 60 * 60_000,
   rate: 2 * 60_000,
+  quota: 30 * 60_000,
+  too_large: 30 * 60_000,
   busy: 3 * 60_000,
   unsupported: 12 * 60 * 60_000,
   other: 10 * 60_000,
@@ -137,6 +143,9 @@ export interface Ranked extends Candidate {
   record: ModelRecord;
 }
 
+/** Failures that won't clear in seconds: a model resting for one of these is skipped, not retried last. */
+export const SKIP_WHILE_RESTING: ReadonlySet<FailureKind> = new Set<FailureKind>(["auth", "not_free", "quota", "too_large", "unsupported"]);
+
 /**
  * Candidates that can answer this scenario, best first. Free models come before paid ones; a
  * model that is resting goes last, so it is tried only once everything else has failed.
@@ -159,8 +168,13 @@ export function rank(candidates: Candidate[], scenario: Scenario, health: ModelH
 export function classify(status: number | undefined, message: string): FailureKind {
   const m = message.toLowerCase();
   if (status === 401 || status === 403 || /api key|unauthor|permission denied|invalid.*key|credentials/.test(m)) return "auth";
+  // Groq answers 413 when a request is over the free per-minute token budget; that's about size, not money.
+  if (status === 413 || /request too large|reduce your message size|context.?length|too many tokens/.test(m)) return "too_large";
   if (status === 429 || /resource.?exhausted|rate.?limit|quota/.test(m)) {
-    if (/limit:\s*0\b|free.?tier.*(not|unavailable)|not available on the free tier|billing/.test(m)) return "not_free";
+    // "limit: 0" means this model has no free tier at all. "Exceeded your current quota" (which also
+    // mentions billing) means the free allowance is spent for now, usually until the day resets.
+    if (/limit:\s*0\b|free.?tier.*(not|unavailable)|not available on the free tier/.test(m)) return "not_free";
+    if (/exceeded your current quota|quota exceeded|per.?day|daily/.test(m)) return "quota";
     return "rate";
   }
   if (status === 404) return "unsupported";
