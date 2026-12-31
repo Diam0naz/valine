@@ -13,7 +13,15 @@ export function registerChart(pane: Element, chart: IChartApi): () => void {
 }
 
 export function snapshotActive(maxSide = 1600): { mimeType: "image/jpeg"; data: string; preview: string } | null {
-  const pane = document.querySelector(".chart-cell.active .chart-pane") ?? document.querySelector(".chart-pane");
+  return snapshotOf(document.querySelector(".chart-cell.active .chart-pane") ?? document.querySelector(".chart-pane"), maxSide);
+}
+
+/** A picture of one pane by its index in the grid (the chat's show_chart), or null when it isn't on screen. */
+export function snapshotPane(index: number, maxSide = 1200): { mimeType: "image/jpeg"; data: string; preview: string } | null {
+  return snapshotOf(document.querySelectorAll(".chart-cell")[index]?.querySelector(".chart-pane") ?? null, maxSide);
+}
+
+function snapshotOf(pane: Element | null, maxSide: number): { mimeType: "image/jpeg"; data: string; preview: string } | null {
   const chart = pane && charts.get(pane);
   if (!pane || !chart) return null;
   const shot = chart.takeScreenshot();

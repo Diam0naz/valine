@@ -2,7 +2,7 @@
 // user (and the coach) can see what died and stop retrying it. Pure: the verdict comes from the same
 // checks the Lab shows, strictest first. Nothing here is advice; it's a record.
 
-import type { HistoryCheck } from "./luck.ts";
+import { variantKey, type HistoryCheck } from "./luck.ts";
 
 export type Fate = "survived" | "unproven" | "died";
 
@@ -77,4 +77,52 @@ export function logSummary(log: readonly LogEntry[], latest = 12): string {
   const count = (f: Fate) => log.filter((x) => x.fate === f).length;
   const lines = log.slice(0, latest).map((x) => `- ${x.name} on ${x.token} (${x.test === "walkforward" ? "walk-forward" : "single split"}): ${x.fate}. ${x.reason}${x.note ? ` My note: ${x.note}` : ""}`);
   return `Strategy log: ${log.length} ideas, ${count("survived")} survived, ${count("unproven")} unproven, ${count("died")} died.\n${lines.join("\n")}`;
+}
+
+/** One idea in the log: rule, settings and token. Costs and the split don't make it a new idea. */
+export function ideaKey(spec: unknown, token: string): string {
+  return variantKey({ spec, token, costMultiplier: 0, safetySwitch: false, split: null });
+}
+
+/* ----- the chat's view of the Lab (added 31 Dec) ---------------------------- */
+
+/** What the browser sends the chat about its Lab: how many variants it has tried, and the newest log entries. */
+export interface LabDigest {
+  trials: number;
+  log: Omit<LogEntry, "key">[];
+}
+
+export const EMPTY_LAB: LabDigest = { trials: 0, log: [] };
+const FATES = new Set(["survived", "unproven", "died"]);
+const clip = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
+
+/** Reads the browser's digest defensively: it's user-controlled input. */
+export function parseLabDigest(input: unknown): LabDigest {
+  if (!input || typeof input !== "object") return EMPTY_LAB;
+  const o = input as { trials?: unknown; log?: unknown };
+  const trials = typeof o.trials === "number" && Number.isFinite(o.trials) ? Math.max(0, Math.min(100_000, Math.floor(o.trials))) : 0;
+  const log = Array.isArray(o.log)
+    ? o.log.slice(0, 30).flatMap((raw) => {
+        const e = raw as Record<string, unknown>;
+        if (!e || typeof e !== "object" || !FATES.has(e.fate as string)) return [];
+        return [
+          {
+            at: typeof e.at === "number" ? e.at : 0,
+            token: clip(e.token, 20),
+            name: clip(e.name, 80),
+            test: e.test === "walkforward" ? ("walkforward" as const) : ("single" as const),
+            fate: e.fate as Fate,
+            reason: clip(e.reason, 200),
+            ...(typeof e.note === "string" && e.note ? { note: clip(e.note, 280) } : {}),
+          },
+        ];
+      })
+    : [];
+  return { trials, log };
+}
+
+/** A chat backtest's record for the browser: variants to count for the luck check, and a log entry. */
+export interface LabRunRecord {
+  trialKeys: string[];
+  log?: LogEntry;
 }

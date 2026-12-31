@@ -7,6 +7,8 @@ import type { Plan } from "./pulse/plans";
 import type { OverlayRequest } from "./yield/model";
 import { describeTerminal, type TerminalAction, type TerminalView } from "./terminal/model";
 import type { ChatImage, ChatTurn, ToolContext } from "./tools";
+import { MAX_PICTURES, type ChatPicture } from "./chat-pictures";
+import { EMPTY_LAB, type LabDigest, type LabRunRecord } from "./lab/log";
 
 export type Provider = "gemini" | "claude";
 export type ChatResult = {
@@ -25,6 +27,10 @@ export type ChatResult = {
   plans: Plan[];
   /** Yield overlay cards to show. */
   overlays: OverlayRequest[];
+  /** Backtests run this turn, for the browser to count and log. */
+  labRuns: LabRunRecord[];
+  /** Pictures to show under the reply. */
+  pictures: ChatPicture[];
 };
 
 /** A failure the route can show the user as is. */
@@ -45,6 +51,7 @@ export async function chat(
   journal: JournalDigest[] = [],
   terminal: TerminalView | null = null,
   pulse: string[] = [],
+  lab: LabDigest = EMPTY_LAB,
 ): Promise<ChatResult> {
   // Tell the model what's on screen and what Pulse saw, on the newest message only.
   const head = [
@@ -57,17 +64,17 @@ export async function chat(
   const geminiSetUp = !!process.env.GEMINI_API_KEY;
   if (geminiSetUp) {
     // A fresh context per attempt: nothing from a failed Gemini run leaks into Claude's answer.
-    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [] };
+    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], pictures: [] };
     try {
-      return { ...(await runGemini(turns, images, ctx)), provider: "gemini", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, actions: ctx.actions, plans: ctx.plans, overlays: ctx.overlays };
+      return { ...(await runGemini(turns, images, ctx)), provider: "gemini", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, actions: ctx.actions, plans: ctx.plans, overlays: ctx.overlays, labRuns: ctx.labRuns, pictures: ctx.pictures.slice(0, MAX_PICTURES) };
     } catch (err) {
       console.error("[chat] Gemini failed, falling back to Claude:", err);
     }
   }
 
-  const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [] };
+  const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], pictures: [] };
   try {
-    return { ...(await runClaude(turns, images, ctx)), provider: "claude", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, actions: ctx.actions, plans: ctx.plans, overlays: ctx.overlays };
+    return { ...(await runClaude(turns, images, ctx)), provider: "claude", focus: ctx.focus, orders: ctx.orders, watches: ctx.watches, actions: ctx.actions, plans: ctx.plans, overlays: ctx.overlays, labRuns: ctx.labRuns, pictures: ctx.pictures.slice(0, MAX_PICTURES) };
   } catch (err) {
     console.error("[chat] Claude failed:", err);
     const prefix = geminiSetUp ? "Gemini failed and " : "";

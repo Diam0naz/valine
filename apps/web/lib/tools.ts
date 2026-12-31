@@ -12,6 +12,9 @@ import { CHART_STYLES, parseChartStyle } from "./chart/styles";
 import { LEVEL_KINDS } from "./chart/actions";
 import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
 import { getFeed, type FeedToken } from "./feed";
+import type { ChatPicture } from "./chat-pictures";
+import type { LabDigest, LabRunRecord } from "./lab/log";
+import { readStrategyLogTool, runBacktestTool } from "./lab/chat-tools";
 import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./pulse/plans";
 import { getYieldBook } from "./yield/kamino";
 import { getSocial } from "./social/sources";
@@ -151,6 +154,19 @@ MEV:
   medium or high risk, say so in one line and suggest splitting or a smaller size; it's a guard, not a
   guarantee. After a live fill Pulse compares what landed with the quote and flags a shortfall in the Pulse.
 
+Backtests (run_backtest, read_strategy_log):
+- "Test X on SOL", "does this rule work?", "what should I test next?" -> run_backtest. Use mode 'walkforward' to judge a rule;
+  'single' for a quick look; 'compare' to rank every rule. Report the tested numbers after costs against holding: return a
+  year, worst drawdown, profit per round trip and average win vs loss (a rule that wins rarely can still pay), then the luck
+  check, the history check and the strategy log's verdict, in plain words. Most rules fail: say so plainly when one does.
+- A backtest is not a promise and never a reason by itself to trade: don't propose an order from one. Valine never trades
+  on its own; a rule only runs live if the user starts it in the Lab, and it prepares cards they confirm.
+- Read read_strategy_log before suggesting what to test next, and don't re-suggest an idea that already died there.
+
+Pictures (show_chart):
+- When a pattern, level or setup is easier to see than to read, draw it with update_chart, then call show_chart with a
+  one-line caption, and refer to the picture in your reply. run_backtest shows its result curve by itself.
+
 Every market view or trade idea you give must end with a line starting "What would prove this wrong:"
 that names a concrete level, event or condition that would invalidate it. Skip that line for answers
 that aren't market views (how the app works, settings, greetings). Keep answers short. Ideas are not
@@ -176,6 +192,12 @@ export interface ToolContext {
   plans: Plan[];
   /** Yield overlay ladders to show this turn, as cards the user can simulate in paper. */
   overlays: OverlayRequest[];
+  /** The browser's Lab: variants tried and the strategy log (lib/lab/log). Trials grow as this turn tests more. */
+  lab: LabDigest;
+  /** Backtests run this turn, for the browser to count and log. */
+  labRuns: LabRunRecord[];
+  /** Pictures to show under the reply: chart snapshots and backtest curves (lib/chat-pictures). */
+  pictures: ChatPicture[];
 }
 
 /**
@@ -796,6 +818,30 @@ export const showPanelTool: ChatTool = {
   },
 };
 
+export const showChartTool: ChatTool = {
+  name: "show_chart",
+  description:
+    "Show the user a picture of a chart pane inside your reply, with every drawing on it, including the ones you drew this turn. " +
+    "Use it after update_chart to point at a pattern, level or setup you're explaining ('see the picture: the higher lows sit on " +
+    "the green trendline'). The browser takes the snapshot after your chart changes are applied. At most two a reply.",
+  parameters: {
+    type: "object",
+    properties: {
+      pane: { type: "number", description: "Pane index; defaults to the active pane." },
+      caption: { type: "string", description: "One short line under the picture: what to look at." },
+    },
+    required: ["caption"],
+    additionalProperties: false,
+  },
+  run: async (args, ctx) => {
+    if (ctx.pictures.filter((p) => p.kind === "chart").length >= 2) return { error: "Two chart pictures per reply at most." };
+    const pane = paneOf(args, ctx);
+    if (ctx.terminal && !viewOf(pane, ctx)) return { error: `There's no pane ${pane} on screen.` };
+    ctx.pictures.push({ kind: "chart", pane, caption: str(args.caption, 160) || "The chart" });
+    return { shown: true, note: "The snapshot appears under your reply. Refer to it, don't describe it pixel by pixel." };
+  },
+};
+
 export const getFeedTool: ChatTool = {
   name: "get_feed",
   description:
@@ -1101,6 +1147,9 @@ export const TOOLS: ChatTool[] = [
   planOverlayTool,
   getAttentionTool,
   preparePortfolioTool,
+  showChartTool,
+  runBacktestTool,
+  readStrategyLogTool,
 ];
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */
