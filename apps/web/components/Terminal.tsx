@@ -18,6 +18,8 @@ import { usePortfolio } from "@/lib/portfolio/store";
 import { Pulse } from "@/components/pulse/Pulse";
 import { Journal } from "@/components/Journal";
 import { MenuBar } from "@/components/MenuBar";
+import { MarketsView } from "@/components/markets/MarketsView";
+import { useMarkets } from "@/lib/markets/store";
 import { useTrading } from "@/components/trading";
 import { Watchlist } from "@/components/Watchlist";
 import { WatchersPanel } from "@/components/WatchersPanel";
@@ -38,6 +40,7 @@ const NARROW = "(max-width: 960px)";
  */
 export function Terminal() {
   const narrow = useMedia(NARROW);
+  const view = useMarkets((s) => s.view);
   const open = useTerminal((s) => s.open);
   const setOpen = useTerminal((s) => s.setOpen);
 
@@ -92,6 +95,9 @@ export function Terminal() {
       <LiveRuleWatch />
       <PaperRecordWatch />
       <MenuBar open={narrow ? null : open} onToggle={toggle} />
+      <KillBanner />
+      {/* Markets sits over the desk instead of replacing it: the chat, charts and watchers stay mounted. */}
+      {view === "markets" && <MarketsView />}
       {narrow ? (
         <div className="stack">
           <div className="stack-chart">{chart}</div>
@@ -126,6 +132,13 @@ export function Terminal() {
       )}
     </div>
   );
+}
+
+/** While the kill switch is on, say so across the whole desk: no order goes anywhere. */
+function KillBanner() {
+  const { settings } = useTrading();
+  if (!settings.killSwitch) return null;
+  return <div className="kill-banner">Kill switch on: every order is blocked, exits included. Turn it off with STOPPED in the menu bar.</div>;
 }
 
 /** A collapsible panel that reports open/closed back to the store. */

@@ -178,7 +178,7 @@ export function run(bars: readonly Bar[], rule: Rule, opt: RunOptions = {}): Run
   return { metrics: metricsOf(equity, start, trades, roundTrips, costsPaid, investedDays), equity, roundTrips, switchedOffDays };
 }
 
-function metricsOf(
+export function metricsOf(
   equity: RunResult["equity"],
   start: number,
   trades: number,

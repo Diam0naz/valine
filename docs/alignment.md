@@ -58,6 +58,11 @@ Decided 17 Dec: keep everything built, and widen v1 (written into context.md).
 | Curated feed of quality-gated Solana tokens | **decided**; memecoin sniping and launchpads stay out |
 | MEV guard, portfolio protection, coach | ok |
 | Backtest lab, live three-average rule (spot, long-only, user signs), Pulse safety switch | ok: inside the v1 rules. Third-party notice in THIRD_PARTY_NOTICES.md |
+| Markets page (22 Dec): tokenized stocks vs the real share price, in `lib/markets` (pure, tested) and `/api/markets` | **decided**; gap history and a chat tool for it not built yet |
+| Kill switch, stale-price block, drawdown stop (22 Dec), in `@valine/risk`, run in the browser and on the server | **decided** |
+| Go-live ladder (22 Dec): paper, live small, live full; unlocks by paper record, user confirms, steps down on drift | **decided** |
+| Market mood (22 Dec): `@valine/mood`, on charts and order cards | **decided**; not yet passed to the chat model or the Lab's rule picker |
+| Luck check (22 Dec): deflated Sharpe in the Lab, trials counted per device | **decided** |
 
 ## 6. Missing from the v1 plan
 

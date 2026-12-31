@@ -1,5 +1,7 @@
 import { dailyHistory } from "@/lib/lab/data";
 import { BUY_AND_HOLD, DEFAULT_COSTS, lookaheadCheck, run, type Bar, type Metrics, type Rule, type RunResult } from "@/lib/lab/engine";
+import { returnStats } from "@/lib/lab/luck";
+import { pickSizes, walkForward, walkVerdict, windowPlan } from "@/lib/lab/walkforward";
 import { PRESETS, buildRule, describeCustom, presetById, presetParams, sweepValues, type RuleSpec } from "@/lib/lab/rules";
 
 export const dynamic = "force-dynamic";
@@ -40,11 +42,14 @@ const row = (m: Metrics) => ({ cagr: m.cagr, maxDrawdown: m.maxDrawdown, calmar:
  * - mode "compare": every preset with its default settings (plus `extra` custom rules), ranked by
  *   Calmar on the unseen years, contest style, with a note on how many rules were tried.
  * - mode "sweep": one preset across a range of its main setting, to see whether it only works at one value.
+ * - mode "walkforward": tune on a stretch, test on the next stretch it never saw, roll forward to the
+ *   end (2 years / 6 months when the history allows); only the test stretches count. A preset is
+ *   tuned over its sweep values; a custom rule is tested as it is.
  * `rule` (a preset id) is still accepted in place of `spec`.
  */
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  const mode = body?.mode === "compare" || body?.mode === "sweep" ? body.mode : "single";
+  const mode = body?.mode === "compare" || body?.mode === "sweep" || body?.mode === "walkforward" ? body.mode : "single";
   const token = typeof body?.token === "string" ? body.token.trim().slice(0, 64) : "";
   if (!token) return Response.json({ error: "Pass a token." }, { status: 400 });
   const specIn = body?.spec ?? (typeof body?.rule === "string" ? { kind: "preset", id: body.rule } : undefined);
@@ -128,6 +133,50 @@ export async function POST(req: Request) {
     }
 
     const { rule, spec } = built!;
+    if (mode === "walkforward") {
+      const preset = spec.kind === "preset" ? presetById(spec.id) : undefined;
+      const params = spec.kind === "preset" ? (spec.params ?? (preset ? presetParams(preset) : {})) : {};
+      const candidates = preset?.sweep ? sweepValues(preset, params).map((v) => preset.build({ ...params, [preset.sweep!]: v })) : [rule];
+      // Tuning starts once the slowest candidate has warmed up, so every setting is judged on the same days.
+      const wfWarm = Math.max(...candidates.map((c) => c.warmup));
+      if (bars.length < wfWarm + 1) return Response.json({ error: `Not enough history to warm this rule up (${wfWarm} days needed).` }, { status: 422 });
+      const wfFirst = bars[wfWarm - 1]!.time;
+      const sizes = pickSizes(bars, wfFirst);
+      if (!sizes) {
+        return Response.json(
+          { error: `Only ${bars.length} days of ${h.symbol} history: walk-forward needs at least three rounds of tuning on 6 months and testing on the next 2, after a ${wfWarm}-day warm-up. Try the single test, or a token with more history.` },
+          { status: 422 },
+        );
+      }
+      const wf = walkForward(bars, candidates, BUY_AND_HOLD, windowPlan(bars, wfFirst, sizes), sizes, { costs, safetySwitch });
+      const testDays = wf.equity.length ? (wf.equity[wf.equity.length - 1]!.time - wf.equity[0]!.time) / DAY : 0;
+      const wfWarnings = warnings.filter((w) => !w.startsWith("The unseen test covers"));
+      if (wf.metrics.trades < 10) wfWarnings.push(`Only ${wf.metrics.trades} trades across all test windows: a few lucky trades can make any rule look good.`);
+      const thin = (e: typeof wf.equity) => {
+        const step = Math.max(1, Math.ceil(e.length / 160));
+        return e.filter((_, i) => i % step === 0 || i === e.length - 1);
+      };
+      return Response.json({
+        mode,
+        ...base,
+        rule: { id: rule.id, name: rule.name, about: spec.kind === "custom" ? describeCustom(spec.custom) : preset?.about },
+        spec,
+        tuned: candidates.length > 1 ? { label: preset!.params.find((p) => p.key === preset!.sweep)!.label, values: candidates.length } : null,
+        sizes,
+        windows: wf.windows.map((w) => ({ trainFrom: w.trainFrom, testFrom: w.testFrom, testTo: w.testTo, chosenName: w.chosenName, trainCalmar: w.trainCalmar, test: row(w.test), hold: row(w.hold), ret: w.test.endValue / w.test.startValue - 1, holdRet: w.hold.endValue / w.hold.startValue - 1 })),
+        metrics: wf.metrics,
+        equity: thin(wf.equity),
+        hold: { metrics: wf.holdMetrics, equity: thin(wf.holdEquity) },
+        madeMoney: wf.madeMoney,
+        beatHold: wf.beatHold,
+        settingsChosen: wf.settingsChosen,
+        testYears: testDays / 365,
+        stats: returnStats(wf.equity.map((p) => p.value)),
+        lookahead: lookaheadCheck(bars, rule),
+        verdict: walkVerdict(wf),
+        warnings: wfWarnings,
+      });
+    }
     if (mode === "sweep") {
       const preset = spec.kind === "preset" ? presetById(spec.id) : undefined;
       if (spec.kind !== "preset" || !preset?.sweep) return Response.json({ error: "This rule has no setting to sweep." }, { status: 400 });
@@ -165,6 +214,8 @@ export async function POST(req: Request) {
       spec,
       fitted: slim(r.fitted),
       unseen: slim(r.unseen),
+      // daily return stats of the whole unseen curve, for the luck check (the browser adds the try count)
+      unseenStats: returnStats(r.unseen.equity.map((p) => p.value)),
       hold: { fitted: slim(hold.fitted).metrics, unseen: slim(hold.unseen) },
       lookahead: lookaheadCheck(bars, rule),
       warnings,

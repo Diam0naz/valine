@@ -151,6 +151,31 @@ export async function resolveToken(query: string): Promise<{ token: TokenInfo; o
   return { token, others: all.filter((t) => t.mint !== token.mint).slice(0, 4) };
 }
 
+/* ---------------------------------------------------------------- stocks */
+
+/** A tokenized stock from Jupiter's `stocks` category: verified equities (xStocks, Ondo, Backpack…). */
+export interface StockToken extends TokenInfo {
+  tags: string[];
+}
+
+/**
+ * Verified tokenized equities, ranked by trading volume over `interval`
+ * (https://developers.jup.ag/docs/tokens/token-information, the `stocks` category). Each token's
+ * tags carry `stocks`, `rwa` and its issuer, e.g. `xstocks`.
+ */
+export async function getStockTokens(limit = 100, interval: "1h" | "6h" | "24h" = "24h"): Promise<StockToken[]> {
+  const path = `/tokens/v2/stocks/${interval}?limit=${Math.min(Math.max(1, Math.floor(limit)), 100)}`;
+  let rows: RawToken[];
+  try {
+    rows = await getJson<RawToken[]>(path);
+  } catch (e) {
+    if (!/HTTP 429/.test(e instanceof Error ? e.message : "")) throw e;
+    await new Promise((r) => setTimeout(r, 1500));
+    rows = await getJson<RawToken[]>(path);
+  }
+  return Array.isArray(rows) ? rows.map((t) => ({ ...toInfo(t), tags: Array.isArray(t.tags) ? t.tags : [] })) : [];
+}
+
 /* ----------------------------------------------------------------- prices */
 
 export async function getPrices(mints: string[]): Promise<Record<string, number>> {

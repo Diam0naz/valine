@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_RISK, checkTrade, dayPnl, normalizeSettings, priceOf, startOfDay, usdToMicros, type Fill } from "./index.ts";
 
-const S = { maxTradeUsd: 50, dailyLossCapUsd: 40, walletWarnPct: 20 };
+const S = { maxTradeUsd: 50, dailyLossCapUsd: 40, walletWarnPct: 20, drawdownStopUsd: 150 };
 const $ = usdToMicros;
 
 test("defaults are on", () => {
@@ -12,7 +12,7 @@ test("defaults are on", () => {
 
 test("normalizeSettings clamps, parses strings, keeps cents and ignores junk", () => {
   const s = normalizeSettings({ maxTradeUsd: "25.129", dailyLossCapUsd: -5, walletWarnPct: 500, extra: 1 });
-  assert.deepEqual(s, { maxTradeUsd: 25.12, dailyLossCapUsd: 1, walletWarnPct: 100 });
+  assert.deepEqual(s, { maxTradeUsd: 25.12, dailyLossCapUsd: 1, walletWarnPct: 100, drawdownStopUsd: DEFAULT_RISK.drawdownStopUsd });
   assert.deepEqual(normalizeSettings({ maxTradeUsd: NaN, dailyLossCapUsd: "abc", walletWarnPct: null }), DEFAULT_RISK);
   assert.equal(normalizeSettings({ dailyCapUsd: 200 }).dailyLossCapUsd, DEFAULT_RISK.dailyLossCapUsd, "the old spend cap isn't a loss cap");
 });

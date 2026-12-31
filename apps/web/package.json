@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/chart/*.test.ts lib/pulse/*.test.ts lib/terminal/*.test.ts lib/yield/*.test.ts lib/social/*.test.ts lib/portfolio/*.test.ts lib/coach/*.test.ts lib/journal.test.ts lib/lab/*.test.ts lib/known-tokens.test.ts"
+    "test": "node --experimental-strip-types --test lib/chart/*.test.ts lib/pulse/*.test.ts lib/terminal/*.test.ts lib/yield/*.test.ts lib/social/*.test.ts lib/portfolio/*.test.ts lib/coach/*.test.ts lib/journal.test.ts lib/lab/*.test.ts lib/known-tokens.test.ts lib/markets/*.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
@@ -16,6 +16,7 @@
     "@solana/wallet-adapter-react": "^0.15.40",
     "@solana/wallet-adapter-react-ui": "^0.9.39",
     "@solana/web3.js": "^1.99.0",
+    "@valine/mood": "workspace:*",
     "@valine/price": "workspace:*",
     "@valine/risk": "workspace:*",
     "lightweight-charts": "4.2.3",

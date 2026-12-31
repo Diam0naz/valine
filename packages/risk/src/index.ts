@@ -7,7 +7,11 @@
  * - max size per trade;
  * - a daily loss cap: once today's losses plus this trade's worst case (its loss at its wrong-if, or
  *   the whole trade without one) would pass the cap, new trades are refused until tomorrow;
- * - a warning when one trade is a large share of the wallet.
+ * - a warning when one trade is a large share of the wallet;
+ * - a stale-price block: an order whose price is over a minute old is refused (added 22 Dec);
+ * - a drawdown stop: once the account is down a set amount from its best point, new trades are
+ *   refused until the user resumes on purpose (added 22 Dec);
+ * - a kill switch: one tap blocks every order, exits included, until it's turned off (added 22 Dec).
  *
  * One exemption, decided 17 Dec 2026: a sell into a stablecoin (an exit) takes risk off, so it is
  * never refused by a rail. It can lock in a loss, but it stops a bigger one. It is flagged on the card.
@@ -21,6 +25,8 @@ export interface RiskSettings {
   dailyLossCapUsd: number;
   /** Warn when one trade is more than this percent of the wallet's USD value. */
   walletWarnPct: number;
+  /** Stop new trades once the account is this far below its best point (USD), until the user resumes. */
+  drawdownStopUsd: number;
 }
 
 /** On by default: a new user starts with these. */
@@ -28,6 +34,7 @@ export const DEFAULT_RISK: RiskSettings = {
   maxTradeUsd: 50,
   dailyLossCapUsd: 50,
   walletWarnPct: 20,
+  drawdownStopUsd: 150,
 };
 
 /** Bounds a user can set. Out-of-range values are clamped, junk falls back to the default. */
@@ -35,6 +42,7 @@ export const RISK_BOUNDS: Record<keyof RiskSettings, { min: number; max: number 
   maxTradeUsd: { min: 1, max: 100_000 },
   dailyLossCapUsd: { min: 1, max: 1_000_000 },
   walletWarnPct: { min: 1, max: 100 },
+  drawdownStopUsd: { min: 1, max: 1_000_000 },
 };
 
 const clamp = (n: number, { min, max }: { min: number; max: number }) => Math.min(max, Math.max(min, n));
@@ -134,7 +142,18 @@ export function dayPnl(fills: readonly Fill[], marks: Readonly<Record<string, Pr
 
 /* --------------------------------------------------------- the check */
 
-export type ViolationCode = "invalid_size" | "max_trade" | "daily_loss";
+export type ViolationCode = "invalid_size" | "max_trade" | "daily_loss" | "kill_switch" | "stale_price" | "drawdown_stop";
+
+/** An order priced longer ago than this is refused: the market may have moved under it. */
+export const MAX_PRICE_AGE_MS = 60_000;
+
+/** Null when a price `ageMs` old may still be traded on; otherwise why not. Junk ages are refused. */
+export function stalePrice(ageMs: number): string | null {
+  if (ageMs >= 0 && ageMs <= MAX_PRICE_AGE_MS) return null;
+  return Number.isFinite(ageMs) && ageMs > 0
+    ? `This price is ${Math.round(ageMs / 1000)} seconds old, past the ${MAX_PRICE_AGE_MS / 1000}-second limit. Get a fresh quote.`
+    : "This order has no usable price time. Get a fresh quote.";
+}
 export type WarningCode = "wallet_share" | "wallet_unknown" | "exit";
 
 export interface RiskCheck {
@@ -155,8 +174,14 @@ export interface TradeInput {
   maxLoss?: Micros;
   /** Wallet value, or null/undefined when unknown (paper mode, no wallet). */
   wallet?: Micros | null;
-  /** A sell into a stablecoin: exempt from the rails. */
+  /** A sell into a stablecoin: exempt from the size, loss and drawdown rails (not the kill switch or stale price). */
   exit?: boolean;
+  /** The kill switch: true blocks every order. */
+  killSwitch?: boolean;
+  /** How old the price behind this order is, ms. Unknown (undefined) is not checked. */
+  priceAgeMs?: number;
+  /** How far the account is below its best point since the last resume (drawdownOf). */
+  drawdown?: Micros;
 }
 
 export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck {
@@ -168,6 +193,16 @@ export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck
   const warnings: RiskCheck["warnings"] = [];
   const size = input.trade;
 
+  // The kill switch comes first and stops everything, exits included: it's the user's "stop now".
+  if (input.killSwitch) {
+    violations.push({ code: "kill_switch", message: "The kill switch is on: every order is blocked. Turn it off in the menu bar to trade again." });
+    return { ok: false, violations, warnings, lossRoomToday };
+  }
+  const stale = input.priceAgeMs === undefined ? null : stalePrice(input.priceAgeMs);
+  if (stale) {
+    violations.push({ code: "stale_price", message: stale });
+    return { ok: false, violations, warnings, lossRoomToday };
+  }
   if (size <= 0n) {
     violations.push({ code: "invalid_size", message: "Trade size must be a positive USD amount." });
     return { ok: false, violations, warnings, lossRoomToday };
@@ -193,6 +228,14 @@ export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck
     });
   }
 
+  const stop = usdToMicros(s.drawdownStopUsd);
+  if (input.drawdown !== undefined && input.drawdown >= stop) {
+    violations.push({
+      code: "drawdown_stop",
+      message: `You're ${formatUsd(input.drawdown)} below your best point, past your ${formatUsd(stop)} drawdown stop. New trades are paused until you resume in Settings; exits still work.`,
+    });
+  }
+
   const wallet = input.wallet;
   if (wallet === null || wallet === undefined) {
     warnings.push({ code: "wallet_unknown", message: "Wallet value unknown, so the wallet-share check was skipped." });
@@ -210,4 +253,6 @@ export function checkTrade(input: TradeInput, settings: RiskSettings): RiskCheck
 }
 
 export * from "./money.ts";
+export * from "./drawdown.ts";
+export * from "./ladder.ts";
 export * from "./watch.ts";

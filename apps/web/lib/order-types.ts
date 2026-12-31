@@ -1,5 +1,5 @@
 // Shared by the server (building orders) and the browser (cards, journal). No secrets here.
-import type { RiskSettings } from "@valine/risk";
+import type { LadderStep, RiskSettings } from "@valine/risk";
 import type { MevCheck } from "./pulse/mev";
 import type { CoachRecord, TradeReview } from "./coach/process";
 
@@ -62,7 +62,14 @@ export interface OrderDraft extends OrderPreview {
 
 /** Trading state the browser sends with each chat and order request. */
 export interface TradeContext {
+  /** The limits this order trades under: the user's limits scaled by their go-live step. */
   settings: RiskSettings;
+  /** Go-live ladder step: 0 paper, 1 live at a tenth of the limits, 2 live at full limits. */
+  step: LadderStep;
+  /** The kill switch: every order is refused while it's on. */
+  killSwitch: boolean;
+  /** How far the account (this mode) is below its best point since the last resume, micro-dollars. */
+  drawdownMicros: string;
   /** Today's loss in the current mode, micro-dollars (integer string), from the local journal. */
   lossTodayMicros: string;
   walletUsd: number | null;
