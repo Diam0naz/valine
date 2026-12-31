@@ -1,4 +1,5 @@
 import { ChatError, chat } from "@/lib/chat";
+import { parseLabDigest } from "@/lib/lab/log";
 import { parseJournalDigest, parseTradeContext } from "@/lib/orders";
 import { parseTerminalView } from "@/lib/terminal/model";
 import type { ChatImage, ChatTurn } from "@/lib/tools";
@@ -66,8 +67,9 @@ export async function POST(req: Request) {
     const journal = parseJournalDigest((body as { journal?: unknown }).journal);
     const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
     const pulse = parsePulse((body as { pulse?: unknown }).pulse);
-    const { reply, provider, model, focus, orders, watches, actions, plans, overlays } = await chat(turns, trade, images, journal, terminal, pulse);
-    return Response.json({ reply, provider, model, focus, orders, watches, actions, plans, overlays });
+    const lab = parseLabDigest((body as { lab?: unknown }).lab);
+    const { reply, provider, model, focus, orders, watches, actions, plans, overlays, labRuns, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
+    return Response.json({ reply, provider, model, focus, orders, watches, actions, plans, overlays, labRuns, pictures });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });

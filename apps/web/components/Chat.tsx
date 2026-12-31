@@ -8,7 +8,10 @@ import type { TerminalAction } from "@/lib/terminal/model";
 import { terminalSnapshot, useTerminal } from "@/lib/terminal/store";
 import type { OrderDraft, Watch } from "@/lib/order-types";
 import { runCommand } from "@/lib/terminal/commands";
-import { snapshotActive } from "@/lib/chart/snapshot";
+import { snapshotActive, snapshotPane } from "@/lib/chart/snapshot";
+import type { ChatPicture, CurvePoint } from "@/lib/chat-pictures";
+import type { LabRunRecord } from "@/lib/lab/log";
+import { useLab } from "@/lib/lab/store";
 import type { OverlayRequest } from "@/lib/yield/model";
 import { AttachModal, MAX_ATTACHMENTS, toAttachment, type ChatAttachment } from "./AttachModal";
 import { ChatInput } from "./ChatInput";
@@ -29,7 +32,21 @@ type Turn = {
   watches?: Watch[];
   plans?: Plan[];
   overlays?: OverlayRequest[];
+  /** pictures under a reply: chart snapshots taken here, and backtest curves */
+  pictures?: Shown[];
 };
+
+/** A picture as shown: a snapshot becomes an image; a curve is drawn here. */
+type Shown = { kind: "image"; src: string; caption: string } | Extract<ChatPicture, { kind: "curve" }>;
+
+/** The Lab as the chat sees it: how many variants this device tried, and the newest strategy log entries. */
+function labDigest() {
+  const { trials, log } = useLab.getState();
+  return { trials: trials.length, log: log.slice(0, 30).map(({ key: _k, ...rest }) => rest) };
+}
+
+/** Wait for the chart to draw what the reply just changed before taking its picture. */
+const nextPaint = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 120))));
 
 /** A line under the log from a local command (no model call): a result, an error or the help list. */
 type Notice = { text: string; tone: "ok" | "error" | "help" };
@@ -157,6 +174,7 @@ export function Chat() {
           journal: journalDigest(),
           terminal: terminalSnapshot(),
           pulse: pulseDigest(),
+          lab: labDigest(),
         }),
       });
       const data = (await res.json()) as {
@@ -168,9 +186,29 @@ export function Chat() {
         actions?: TerminalAction[];
         plans?: Plan[];
         overlays?: OverlayRequest[];
+        labRuns?: LabRunRecord[];
+        pictures?: ChatPicture[];
         error?: string;
       };
       if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
+      // Chat backtests count toward the luck check and go in the strategy log, like the Lab's own.
+      for (const run of data.labRuns ?? []) {
+        useLab.getState().addTrials(run.trialKeys);
+        if (run.log) useLab.getState().logIdea(run.log);
+      }
+      // Chart changes go on screen first, so a picture of the chart shows what the reply drew.
+      const term = useTerminal.getState();
+      if (data.actions?.length) term.apply(data.actions);
+      else if (data.focus && data.focus !== term.panes[term.activePane]?.symbol) term.showToken(term.activePane, data.focus);
+      const pictures: Shown[] = [];
+      for (const p of data.pictures ?? []) {
+        if (p.kind === "curve") pictures.push(p);
+        else {
+          await nextPaint();
+          const shot = snapshotPane(p.pane);
+          if (shot) pictures.push({ kind: "image", src: shot.preview, caption: p.caption });
+        }
+      }
       setTurns([
         ...next,
         {
@@ -181,13 +219,11 @@ export function Chat() {
           watches: data.watches,
           plans: data.plans,
           overlays: data.overlays,
+          ...(pictures.length && { pictures }),
         },
       ]);
       if (data.watches?.length) addWatches(data.watches);
       if (data.plans?.length) usePulse.getState().addPlans(data.plans);
-      const term = useTerminal.getState();
-      if (data.actions?.length) term.apply(data.actions);
-      else if (data.focus && data.focus !== term.panes[term.activePane]?.symbol) term.showToken(term.activePane, data.focus);
     } catch (err) {
       // Drop the unanswered user turn so the history stays user/assistant alternating.
       setTurns(turns);
@@ -266,6 +302,23 @@ export function Chat() {
               </div>
             )}
             <p>{t.content}</p>
+            {t.pictures?.map((p, k) =>
+              p.kind === "image" ? (
+                <figure key={k} className="chat-picture">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- local data URL */}
+                  <img src={p.src} alt={p.caption} />
+                  <figcaption>{p.caption}</figcaption>
+                </figure>
+              ) : (
+                <figure key={k} className="chat-picture">
+                  <strong>{p.title}</strong>
+                  <CurveSvg rule={p.rule} hold={p.hold} />
+                  <figcaption>
+                    <span className="lab-key rule" /> the rule <span className="lab-key hold" /> holding · {p.caption}
+                  </figcaption>
+                </figure>
+              ),
+            )}
             {t.model && <small className="model">{t.model}</small>}
             {t.watches?.map((w) => (
               <p key={w.id} className="watch-set">
@@ -341,6 +394,31 @@ export function Chat() {
         busy={busy}
         hasImage={images.length > 0}
       />
+    </div>
+  );
+}
+
+/** A backtest's account value against holding, as the Lab draws it, with where each ended. */
+function CurveSvg({ rule, hold }: { rule: CurvePoint[]; hold: CurvePoint[] }) {
+  if (rule.length < 2) return null;
+  const all = [...rule, ...hold];
+  const t0 = Math.min(...all.map((p) => p.time));
+  const t1 = Math.max(...all.map((p) => p.time));
+  const lo = Math.min(...all.map((p) => p.value));
+  const hi = Math.max(...all.map((p) => p.value));
+  const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * 100;
+  const y = (v: number) => 40 - ((v - lo) / (hi - lo || 1)) * 38 - 1;
+  const pts = (line: CurvePoint[]) => line.map((p) => x(p.time) + "," + y(p.value)).join(" ");
+  const end = (line: CurvePoint[]) => (line.length ? "$" + Math.round(line[line.length - 1]!.value).toLocaleString("en-US") : "—");
+  return (
+    <div className="lab-curve">
+      <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-label={"$10,000 became " + end(rule) + " with the rule and " + end(hold) + " holding"}>
+        <polyline points={pts(hold)} className="hold" fill="none" vectorEffect="non-scaling-stroke" />
+        <polyline points={pts(rule)} className="rule" fill="none" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <span className="muted">
+        $10,000 became {end(rule)} with the rule, {end(hold)} holding
+      </span>
     </div>
   );
 }

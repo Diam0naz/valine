@@ -20,7 +20,7 @@ import {
 } from "@/lib/lab/rules";
 import { useLab } from "@/lib/lab/store";
 import { historyCheck, luckCheck, variantKey, type ReturnStats } from "@/lib/lab/luck";
-import { judge, logSummary, type Fate } from "@/lib/lab/log";
+import { ideaKey, judge, logSummary, type Fate } from "@/lib/lab/log";
 import { beats } from "@/lib/lab/walkforward";
 import { ask } from "../Chat";
 import { OrderCard } from "../OrderCard";
@@ -914,11 +914,6 @@ function LiveRules() {
 }
 
 /* ------------------------------------------------------ walk-forward */
-
-/** One idea in the strategy log: rule, settings and token. Costs and the split don't make it a new idea. */
-function ideaKey(spec: RuleSpec, token: string): string {
-  return variantKey({ spec, token, costMultiplier: 0, safetySwitch: false, split: null });
-}
 
 /** The settings walk-forward tunes over, as specs, for the luck check's count. */
 function sweepAround(spec: Extract<RuleSpec, { kind: "preset" }>, key: string): RuleSpec[] {

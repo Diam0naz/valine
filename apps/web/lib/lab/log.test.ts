@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addToLog, judge, logSummary, type Evidence, type LogEntry } from "./log.ts";
+import { addToLog, ideaKey, judge, logSummary, parseLabDigest, type Evidence, type LogEntry } from "./log.ts";
 import { historyCheck } from "./luck.ts";
 
 const GOOD: Evidence = {
@@ -45,4 +45,25 @@ test("the log keeps one entry per idea, newest first, and keeps the user's note"
   assert.equal(log[0]!.note, "expected a loss");
   assert.equal(addToLog(log, e("c", 4), 2).length, 2);
   assert.match(logSummary(log), /2 ideas, 0 survived, 0 unproven, 2 died/);
+});
+
+test("the browser's Lab digest is read defensively", () => {
+  assert.deepEqual(parseLabDigest(null), { trials: 0, log: [] });
+  const d = parseLabDigest({
+    trials: 12.7,
+    log: [
+      { at: 1, token: "SOL", name: "Trend", test: "walkforward", fate: "died", reason: "Lost money", note: "expected" },
+      { at: 2, token: "SOL", name: "Bad", test: "single", fate: "hacked", reason: "x" },
+      "junk",
+    ],
+  });
+  assert.equal(d.trials, 12);
+  assert.equal(d.log.length, 1);
+  assert.equal(d.log[0]!.note, "expected");
+});
+
+test("an idea's key ignores costs and the split, but not the token or settings", () => {
+  const spec = { kind: "preset", id: "trend_sma", params: { n: 50 } };
+  assert.equal(ideaKey(spec, "sol"), ideaKey(spec, "SOL"));
+  assert.notEqual(ideaKey(spec, "SOL"), ideaKey({ ...spec, params: { n: 60 } }, "SOL"));
 });

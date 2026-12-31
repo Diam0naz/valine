@@ -71,6 +71,14 @@ screenshot dropped into the chat goes to the model with the newest message (Gemi
 Claude as fallback). The response is `{ reply, provider, model, focus, orders }`, and the chat
 shows the model name under each reply. API keys stay on the server.
 
+**Backtests and pictures in the chat (31 Dec):** `run_backtest` runs the Lab's own test (single, walk-forward
+or compare) from the chat, through `runLab` in `apps/web/lib/lab/run.ts`, which `/api/lab` also uses. The
+chat reports the numbers after costs, the luck and history checks and the strategy log's verdict; the
+browser counts each variant for the luck check and writes the log entry. `read_strategy_log` reads the
+log the browser sends (newest 30 entries). Replies can carry pictures: `show_chart` asks the browser for
+a snapshot of a pane after the reply's drawings are on it, and a backtest's result curve is drawn under
+the reply (`apps/web/lib/chat-pictures.ts`). A backtest never proposes an order by itself.
+
 ## How trading works
 
 1. **Ask.** "Buy $10 of SOL" makes the model call `propose_order`. The server sizes it (USD or
