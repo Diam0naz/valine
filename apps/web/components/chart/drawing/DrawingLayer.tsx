@@ -4,6 +4,7 @@
 // freehand pen, a drag eraser, drag-to-draw for two-point tools, authorship (the agent's drawings
 // carry an AI tag), and keyboard undo/redo/delete for the active pane.
 
+import { setInteractive } from "@/lib/chart/viewport";
 import type { IChartApi, ISeriesApi, Logical } from "lightweight-charts";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { CandleFeed } from "@/lib/chart/feed";
@@ -177,7 +178,7 @@ export function DrawingLayer({
     /** Stop the chart panning while a drawing is being made or moved. */
     const lockChart = (on: boolean) => {
       try {
-        chart.applyOptions({ handleScroll: !on, handleScale: !on });
+        setInteractive(chart, !on);
       } catch {
         /* chart removed */
       }
@@ -421,7 +422,7 @@ export function DrawingLayer({
   useEffect(() => {
     const on = active && !!tool;
     try {
-      chart.applyOptions({ handleScroll: !on, handleScale: !on });
+      setInteractive(chart, !on);
     } catch {
       /* chart removed */
     }

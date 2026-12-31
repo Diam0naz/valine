@@ -169,6 +169,12 @@ be quoted and traded through Jupiter. Where `api.binance.com` is blocked (the US
 regions), the chart falls back to Binance's market-data mirror (`data-api.binance.vision`). The chart
 also draws pending watch levels and the entry and "wrong if" levels of recent trades in that token.
 
+
+**Scrolling and zoom (31 Dec):** the mouse wheel zooms at half the library's speed (5% a notch, at
+most 8% per event, anchored on the pointer) and pans horizontally at under half its speed. The view
+stops at the oldest loaded bar, so no blank space opens on the left, and allows empty space right of
+the latest bar of up to 30% of the view (at least 8 bars) for drawing levels ahead. Logic:
+`apps/web/lib/chart/viewport.ts`.
 ### Chart analysis by chat
 
 The chat knows which pair and timeframe are on screen (sent with each message). "Do technical

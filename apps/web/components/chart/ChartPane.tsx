@@ -29,6 +29,7 @@ import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
 import { DrawingLayer } from "./drawing/DrawingLayer";
 import { MoodBadge } from "./MoodBadge";
+import { SCALE_ON, SCROLL_ON, clampRange, isInteractive, moved, panRange, setInteractive, wheelPixels, zoomRange } from "@/lib/chart/viewport";
 
 const BACKFILL_TRIGGER_BARS = 60;
 
@@ -150,7 +151,10 @@ export function ChartPane({
         vertLine: { color: t.crosshair, width: 1, style: LineStyle.LargeDashed, labelBackgroundColor: t.accent },
         horzLine: { color: t.crosshair, width: 1, style: LineStyle.LargeDashed, labelBackgroundColor: t.accent },
       },
-      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 7 },
+      // fixLeftEdge: no blank space before the oldest bar. The wheel is handled below, slower than the library.
+      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 7, fixLeftEdge: true },
+      handleScroll: SCROLL_ON,
+      handleScale: SCALE_ON,
       rightPriceScale: { borderColor: t.border, scaleMargins: { top: 0.08, bottom: 0.2 } },
       localization: { priceFormatter: (p: number) => fmtPrice(p) },
     });
@@ -172,7 +176,42 @@ export function ChartPane({
     chartRef.current = chart;
     setReady({ chart, series: seriesRef.current });
     const unregister = paneRef.current ? registerChart(paneRef.current, chart) : () => {};
+
+    // The viewport: our own wheel (slower zoom and pan) and limits on every move, the library's own
+    // drags included: not left of the oldest bar, not far right of the latest (lib/chart/viewport).
+    const bars = () => seriesRef.current?.data().length ?? 0;
+    let clamping = false;
+    const keepInside = (r: LogicalRange | null) => {
+      const n = bars();
+      if (!r || clamping || n < 2) return;
+      const c = clampRange({ from: r.from, to: r.to }, n);
+      if (!moved(c, r)) return;
+      clamping = true;
+      chart.timeScale().setVisibleLogicalRange(c);
+      clamping = false;
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(keepInside);
+    const onWheel = (e: WheelEvent) => {
+      const n = bars();
+      const r = chart.timeScale().getVisibleLogicalRange();
+      if (!isInteractive(chart) || !r || n < 2) return;
+      e.preventDefault();
+      const { dx, dy } = wheelPixels(e, window.innerHeight);
+      const range = { from: r.from, to: r.to };
+      let next;
+      if (Math.abs(dx) > Math.abs(dy) || e.shiftKey) {
+        const px = chart.timeScale().width() / Math.max(1, range.to - range.from);
+        next = panRange(range, Math.abs(dx) > Math.abs(dy) ? dx : dy, px, n);
+      } else {
+        const x = e.clientX - el.getBoundingClientRect().left;
+        next = zoomRange(range, chart.timeScale().coordinateToLogical(x) ?? range.to, dy, n);
+      }
+      if (moved(next, range)) chart.timeScale().setVisibleLogicalRange(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      el.removeEventListener("wheel", onWheel);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(keepInside);
       unregister();
       setReady(null);
       chartRef.current = null;
@@ -369,7 +408,7 @@ export function ChartPane({
       e.stopPropagation();
       drag = { id: hit.id, title: hit.title, line: hit.line, price: hit.price, pointer: e.pointerId };
       pane.setPointerCapture(e.pointerId);
-      chart.applyOptions({ handleScroll: false, handleScale: false });
+      setInteractive(chart, false);
       pane.classList.add("dragging-line");
     };
     const onMove = (e: PointerEvent) => {
@@ -390,7 +429,7 @@ export function ChartPane({
       const d = drag;
       drag = null;
       if (pane.hasPointerCapture(e.pointerId)) pane.releasePointerCapture(e.pointerId);
-      chart.applyOptions({ handleScroll: true, handleScale: true });
+      setInteractive(chart, true);
       pane.classList.remove("dragging-line");
       if (commit) onDragRef.current?.(d.id, d.price);
     };
