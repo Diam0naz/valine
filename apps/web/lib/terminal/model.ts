@@ -3,6 +3,7 @@
 // asks to change and what the browser reports. No React, no DOM.
 import { parseStudy, studyLabel, type Study } from "../chart/analysis.ts";
 import { TIMEFRAMES, type Timeframe } from "../chart/types.ts";
+import { parseChartStyle, type ChartStyle } from "../chart/styles.ts";
 
 /* -------------------------------------------------------------- layout */
 
@@ -27,6 +28,8 @@ export interface PaneSpec {
   scale?: Scale;
   /** Another token drawn over this one, both as % change from the left edge of the view. */
   compare?: string;
+  /** How the price is drawn; candles when unset. */
+  style?: ChartStyle;
 }
 
 export const WINDOWS = ["left", "activity", "chat"] as const;
@@ -112,6 +115,7 @@ export interface PaneView {
   drawings: DrawingSummary[];
   scale?: Scale;
   compare?: string;
+  style?: ChartStyle;
 }
 
 /** Snapshot of the terminal sent with every chat message. */
@@ -151,6 +155,7 @@ export type TerminalAction =
       scale?: Scale;
       /** a symbol to overlay, or null to remove the overlay */
       compare?: string | null;
+      style?: ChartStyle;
     }
   | { type: "draw"; pane: number; drawings: AgentDrawing[] }
   | { type: "erase"; pane: number; ids?: string[]; author?: Author | "all" }
@@ -256,7 +261,7 @@ export function parseAgentDrawing(raw: unknown): AgentDrawing | { error: string 
   };
 }
 
-export function parseStudies(v: unknown, max = 5): Study[] {
+export function parseStudies(v: unknown, max = 8): Study[] {
   return arr(v, max)
     .map(parseStudy)
     .filter((s): s is Study => s !== null);
@@ -299,6 +304,7 @@ export function parseTerminalView(input: unknown): TerminalView | null {
       drawings,
       ...(p.scale === "log" ? { scale: "log" as const } : {}),
       ...(parseSymbol(p.compare) ? { compare: parseSymbol(p.compare) } : {}),
+      ...(parseChartStyle(p.style) && p.style !== "candles" ? { style: parseChartStyle(p.style) } : {}),
     });
   }
   if (panes.length === 0) return null;
@@ -324,6 +330,7 @@ export function describeTerminal(t: TerminalView): string {
         `pane ${p.pane}${p.pane === t.activePane ? " (active)" : ""}: ${p.symbol}${p.source === "onchain" ? " on-chain" : "/USDT"} ${p.timeframe}`,
         p.indicators.length ? `indicators ${p.indicators.join(", ")}` : "",
         p.compare ? `compared with ${p.compare} (% scale)` : p.scale === "log" ? "log scale" : "",
+        p.style ? `drawn as ${p.style}` : "",
         p.drawings.length ? `drawings: ${mine} by user, ${agent} by you` : "",
       ].filter(Boolean);
       return bits.join(", ");

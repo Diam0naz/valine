@@ -3,7 +3,9 @@
 // Ported from attention-fi app/trading_terminal/src/components/chart/ChartPane.tsx.
 // Kept: the lightweight-charts 4.2 setup, candle + volume series, history/live
 // updates, left-edge backfill, OHLCV legend and bar-close countdown.
-// Dropped: chart types and multi-pane sync. Drawings live in ./drawing/DrawingLayer.
+// Chart styles (candle variations, lines) come from lib/chart/styles; live redraws go through
+// Smart refresh (lib/chart/refresh), which merges ticks, puts the active pane first and sleeps
+// panes you can't see. Drawings live in ./drawing/DrawingLayer.
 
 import { registerChart } from "@/lib/chart/snapshot";
 import {
@@ -11,6 +13,7 @@ import {
   createChart,
   CrosshairMode,
   LineStyle,
+  LineType,
   PriceScaleMode,
   type CandlestickData,
   type HistogramData,
@@ -19,13 +22,18 @@ import {
   type ISeriesApi,
   type LogicalRange,
   type MouseEventParams,
+  type SeriesType,
   type UTCTimestamp,
+  type WhitespaceData,
 } from "lightweight-charts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { refresh } from "@/lib/chart/refresh";
+import { STYLE_LABEL, isOhlcStyle, styledCandles, tailFrom, type ChartStyle } from "@/lib/chart/styles";
+import type { LinePoint } from "@/lib/chart/indicators";
 import type { CandleFeed } from "@/lib/chart/feed";
 import { fmtCompact, fmtCountdown, fmtPercent, fmtPrice } from "@/lib/chart/format";
 import { readChartTheme, type ChartTheme } from "@/lib/chart/theme";
-import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
+import { computeStudy, isOscillator, type Study, type StudyLine } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
 import { DrawingLayer } from "./drawing/DrawingLayer";
 import { MoodBadge } from "./MoodBadge";
@@ -38,16 +46,57 @@ function ts(t: number): UTCTimestamp {
   return t as UTCTimestamp;
 }
 
-function toCandleData(candles: Candle[]): CandlestickData[] {
-  return candles.map((c) => ({ time: ts(c.time), open: c.open, high: c.high, low: c.low, close: c.close }));
+type PricePoint = CandlestickData | { time: UTCTimestamp; value: number };
+
+/** One bar in the shape the style's series takes: OHLC for candles and bars, the close otherwise. */
+function pricePoint(style: ChartStyle, c: Candle): PricePoint {
+  return isOhlcStyle(style)
+    ? { time: ts(c.time), open: c.open, high: c.high, low: c.low, close: c.close }
+    : { time: ts(c.time), value: c.close };
 }
 
-function toVolumeData(candles: Candle[], theme: ChartTheme): HistogramData[] {
-  return candles.map((c) => ({
-    time: ts(c.time),
-    value: c.volume,
-    color: c.close >= c.open ? theme.upMuted : theme.downMuted,
-  }));
+function volumePoint(c: Candle, theme: ChartTheme): HistogramData {
+  return { time: ts(c.time), value: c.volume, color: c.close >= c.open ? theme.upMuted : theme.downMuted };
+}
+
+/** A study value, or a gap where it has none. */
+function studyPoint(pt: LinePoint): { time: UTCTimestamp; value: number } | WhitespaceData {
+  return Number.isFinite(pt.value) ? { time: ts(pt.time), value: pt.value } : { time: ts(pt.time) };
+}
+
+/** Series types differ in what `update` takes; every caller passes the matching shape. */
+type AnySeries = ISeriesApi<SeriesType>;
+const put = (s: AnySeries, item: unknown) => (s as unknown as ISeriesApi<"Line">).update(item as never);
+const fill = (s: AnySeries, items: unknown[]) => (s as unknown as ISeriesApi<"Line">).setData(items as never);
+
+function addPriceSeries(chart: IChartApi, style: ChartStyle, t: ChartTheme): AnySeries {
+  const candles = { upColor: t.up, downColor: t.down, borderUpColor: t.up, borderDownColor: t.down, wickUpColor: t.up, wickDownColor: t.down };
+  switch (style) {
+    case "candles":
+    case "heikin":
+      return chart.addCandlestickSeries(candles);
+    case "hollow":
+      return chart.addCandlestickSeries({ ...candles, upColor: "rgba(0,0,0,0)" });
+    case "bars":
+      return chart.addBarSeries({ upColor: t.up, downColor: t.down, openVisible: true, thinBars: false });
+    case "line":
+      return chart.addLineSeries({ color: t.accent, lineWidth: 2, priceLineVisible: true });
+    case "steps":
+      return chart.addLineSeries({ color: t.accent, lineWidth: 2, lineType: LineType.WithSteps });
+    case "area":
+      return chart.addAreaSeries({ lineColor: t.accent, topColor: "rgba(122,162,247,0.35)", bottomColor: "rgba(122,162,247,0.02)", lineWidth: 2 });
+    case "baseline":
+      return chart.addBaselineSeries({
+        baseValue: { type: "price", price: 0 },
+        topLineColor: t.up,
+        bottomLineColor: t.down,
+        topFillColor1: "rgba(38,166,154,0.28)",
+        topFillColor2: "rgba(38,166,154,0.02)",
+        bottomFillColor1: "rgba(239,83,80,0.02)",
+        bottomFillColor2: "rgba(239,83,80,0.28)",
+        lineWidth: 2,
+      });
+  }
 }
 
 /** A horizontal price line: a watch level, an entry, or an invalidation level. */
@@ -83,7 +132,7 @@ const COMPARE_COLOR = "#7aa2f7";
 const GRAB_PX = 6;
 
 /** Study colours, in order of the studies on the chart. */
-const STUDY_COLORS = ["#7aa2f7", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
+const STUDY_COLORS = ["#7aa2f7", "#c678dd", "#56b6c2", "#e5c07b", "#98c379", "#d19a66", "#61afef", "#be5046"];
 const WARN = "#e5b84d";
 /** Levels further than this from the last price don't stretch the price scale. */
 const AUTOSCALE_REACH = 0.3;
@@ -103,6 +152,7 @@ export function ChartPane({
   compare = null,
   picking = false,
   onPick,
+  style = "candles",
 }: {
   feed: CandleFeed;
   symbol: string;
@@ -121,7 +171,11 @@ export function ChartPane({
   /** waiting for a click on a bar (where a replay starts) */
   picking?: boolean;
   onPick?: (time: number) => void;
+  /** how the price is drawn: candles, Heikin Ashi, a line… */
+  style?: ChartStyle;
 }) {
+  /** this pane's name with Smart refresh */
+  const paneId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   /** the main series' last autoscale range, for the sticky axis; null refits */
   const axisRef = useRef<PriceRange | null>(null);
@@ -131,9 +185,14 @@ export function ChartPane({
   const countdownRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const seriesRef = useRef<AnySeries | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const [ready, setReady] = useState<{ chart: IChartApi; series: ISeriesApi<"Candlestick"> } | null>(null);
+  /** time of the newest bar drawn, so a live redraw sends only that bar and any after it */
+  const drawnRef = useRef<number | null>(null);
+  const styleRef = useRef(style);
+  styleRef.current = style;
+  const [chartApi, setChartApi] = useState<IChartApi | null>(null);
+  const [ready, setReady] = useState<{ chart: IChartApi; series: AnySeries } | null>(null);
 
   /* ----- chart lifecycle ------------------------------------------------ */
 
@@ -163,14 +222,6 @@ export function ChartPane({
       rightPriceScale: { borderColor: t.border, scaleMargins: { top: 0.08, bottom: 0.2 } },
       localization: { priceFormatter: (p: number) => fmtPrice(p) },
     });
-    seriesRef.current = chart.addCandlestickSeries({
-      upColor: t.up,
-      downColor: t.down,
-      borderUpColor: t.up,
-      borderDownColor: t.down,
-      wickUpColor: t.up,
-      wickDownColor: t.down,
-    });
     volumeRef.current = chart.addHistogramSeries({
       priceScaleId: "vol",
       priceFormat: { type: "volume" },
@@ -179,7 +230,7 @@ export function ChartPane({
     });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });
     chartRef.current = chart;
-    setReady({ chart, series: seriesRef.current });
+    setChartApi(chart);
     const unregister = paneRef.current ? registerChart(paneRef.current, chart) : () => {};
 
     // The viewport: our own wheel (slower zoom and pan) and limits on every move, the library's own
@@ -219,6 +270,7 @@ export function ChartPane({
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(keepInside);
       unregister();
       setReady(null);
+      setChartApi(null);
       chartRef.current = null;
       seriesRef.current = null;
       volumeRef.current = null;
@@ -226,31 +278,95 @@ export function ChartPane({
     };
   }, []);
 
+  /* ----- the price series, in the pane's style ------------------------- */
+
+  useEffect(() => {
+    if (!chartApi) return;
+    const chart = chartApi;
+    const series = addPriceSeries(chart, style, readChartTheme());
+    seriesRef.current = series;
+    drawnRef.current = null;
+    setReady({ chart, series });
+    // Baseline: green above and red below the close at the left edge of the view, kept current as you scroll.
+    let raf = 0;
+    const rebase = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const r = chart.timeScale().getVisibleLogicalRange();
+        const bars = feed.candles;
+        if (!bars.length) return;
+        const i = Math.max(0, Math.min(bars.length - 1, Math.round(r?.from ?? 0)));
+        series.applyOptions({ baseValue: { type: "price", price: bars[i]!.close } });
+      });
+    };
+    if (style === "baseline") {
+      chart.timeScale().subscribeVisibleLogicalRangeChange(rebase);
+      rebase();
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      seriesRef.current = null;
+      drawnRef.current = null;
+      if (chartRef.current !== chart) return; // chart already torn down
+      if (style === "baseline") chart.timeScale().unsubscribeVisibleLogicalRangeChange(rebase);
+      chart.removeSeries(series);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartApi, style]);
+
+  /* ----- Smart refresh: which tier this pane is in ---------------------- */
+
+  useEffect(() => {
+    const el = paneRef.current;
+    let onScreen = true;
+    const report = () => refresh.setPane(paneId, { active, onScreen });
+    report();
+    const io =
+      el && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            onScreen = entries.some((e) => e.isIntersecting);
+            report();
+          })
+        : null;
+    if (el) io?.observe(el);
+    return () => io?.disconnect();
+  }, [paneId, active]);
+  useEffect(() => () => refresh.dropPane(paneId), [paneId]);
+
   /* ----- data flow ------------------------------------------------------ */
 
   useEffect(() => {
+    if (!ready) return;
     function pushHistory() {
-      seriesRef.current?.setData(toCandleData(feed.candles));
-      volumeRef.current?.setData(toVolumeData(feed.candles, readChartTheme()));
-      updateLegendToLast();
-    }
-    function pushLive() {
-      const bar = feed.candles[feed.candles.length - 1];
-      if (!bar || !seriesRef.current) return;
-      seriesRef.current.update({ time: ts(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+      const series = seriesRef.current;
+      if (!series) return;
+      const st = styleRef.current;
+      const bars = styledCandles(st, feed.candles);
+      fill(series, bars.map((b) => pricePoint(st, b)));
       const t = readChartTheme();
-      volumeRef.current?.update({
-        time: ts(bar.time),
-        value: bar.volume,
-        color: bar.close >= bar.open ? t.upMuted : t.downMuted,
-      });
+      volumeRef.current?.setData(feed.candles.map((c) => volumePoint(c, t)));
+      drawnRef.current = feed.candles[feed.candles.length - 1]?.time ?? null;
       updateLegendToLast();
     }
-    const unsub = feed.subscribe((event) => (event === "history" ? pushHistory() : pushLive()));
+    // Live: send only the newest drawn bar and any after it. Ticks that land between two frames
+    // are merged into one redraw; panes off screen wait and catch up in one go.
+    function drawLive() {
+      const series = seriesRef.current;
+      if (!series || !feed.candles.length) return;
+      const st = styleRef.current;
+      const since = drawnRef.current;
+      const bars = styledCandles(st, st === "heikin" ? feed.candles : tailFrom(feed.candles, since));
+      for (const b of tailFrom(bars, since)) put(series, pricePoint(st, b));
+      const t = readChartTheme();
+      for (const c of tailFrom(feed.candles, since)) volumeRef.current?.update(volumePoint(c, t));
+      drawnRef.current = feed.candles[feed.candles.length - 1]!.time;
+      updateLegendToLast();
+    }
+    const unsub = feed.subscribe((event) => (event === "history" ? pushHistory() : refresh.request(paneId, "price", drawLive)));
     pushHistory(); // clears the previous symbol's bars right away
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feed]);
+  }, [feed, ready]);
 
   /* ----- infinite history scroll ---------------------------------------- */
 
@@ -377,7 +493,7 @@ export function ChartPane({
       for (const l of made) series.removePriceLine(l);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linesKey, feed]);
+  }, [linesKey, feed, ready]);
 
   /* ----- dragging lines: wrong-if, target, watch levels ------------------ */
 
@@ -497,7 +613,7 @@ export function ChartPane({
       off();
       if (seriesRef.current === series) series.setMarkers([]);
     };
-  }, [markersKey, feed]);
+  }, [markersKey, feed, ready]);
 
   /* ----- price axis: linear or log, in this token's price ---------------- */
 
@@ -625,8 +741,10 @@ export function ChartPane({
     const list = JSON.parse(studiesKey) as Study[];
     const oscs = list.filter((st) => isOscillator(st.type));
 
-    // Stack oscillators in bands under the candles: candles, then volume, then one band each.
-    const oscTotal = oscs.length * OSC_BAND;
+    // Stack oscillators in bands under the candles: candles, then volume, then one band each,
+    // thinner when there are many so the candles keep at least half the height.
+    const bandH = oscs.length ? Math.min(OSC_BAND, 0.48 / oscs.length) : 0;
+    const oscTotal = oscs.length * bandH;
     chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.2 + oscTotal } });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8 - oscTotal, bottom: oscTotal } });
 
@@ -637,23 +755,28 @@ export function ChartPane({
       const band = oscs.indexOf(study);
       const scaleId = osc ? `osc-${band}` : "right";
       const { lines: shape, refs } = computeStudy(study, []);
-      const series = shape.map((ln) => {
+      const toneColor = (tone: StudyLine["tone"]) =>
+        tone === "up" ? t.up : tone === "down" ? t.down : tone === "accent" ? t.accent : tone === "muted" ? t.textLow : color;
+      const series: ISeriesApi<"Line" | "Histogram">[] = shape.map((ln, li) => {
         if (ln.style === "histogram") {
           return chart.addHistogramSeries({ priceScaleId: scaleId, priceLineVisible: false, lastValueVisible: false });
         }
         return chart.addLineSeries({
           priceScaleId: scaleId,
-          color: study.type === "macd" && ln.key === "signal" ? t.down : study.type === "macd" ? t.accent : color,
+          color: toneColor(ln.tone),
           lineWidth: 1,
-          lineStyle: study.type === "bollinger" && ln.key === "basis" ? LineStyle.Dashed : LineStyle.Solid,
+          lineStyle: ln.style === "dashed" ? LineStyle.Dashed : LineStyle.Solid,
+          lineVisible: ln.style !== "dots",
+          pointMarkersVisible: ln.style === "dots",
+          pointMarkersRadius: 1.5,
           priceLineVisible: false,
-          lastValueVisible: !osc || ln.key !== "signal",
+          lastValueVisible: li === 0 || !osc,
           crosshairMarkerVisible: false,
         });
       });
       if (osc) {
-        const top = 1 - oscTotal + band * OSC_BAND + 0.02;
-        chart.priceScale(scaleId).applyOptions({ scaleMargins: { top, bottom: Math.max(0, 1 - top - OSC_BAND + 0.03) } });
+        const top = 1 - oscTotal + band * bandH + 0.02;
+        chart.priceScale(scaleId).applyOptions({ scaleMargins: { top, bottom: Math.max(0, 1 - top - bandH + 0.03) } });
       }
       const refLines = refs.map((price) =>
         series[series.length - 1]!.createPriceLine({
@@ -668,28 +791,37 @@ export function ChartPane({
       return { study, series, refs: refLines };
     });
 
-    function draw() {
+    /** time of the newest point drawn on each study line */
+    const drawn = made.map((m) => m.series.map(() => null as number | null));
+    const pointOf = (ln: StudyLine, pt: LinePoint, theme: ChartTheme) =>
+      ln.style === "histogram" && Number.isFinite(pt.value)
+        ? { time: ts(pt.time), value: pt.value, color: pt.value >= 0 ? theme.upMuted : theme.downMuted }
+        : studyPoint(pt);
+    /** `tail`: send only each line's newest drawn point and any after it (live); otherwise everything. */
+    function draw(tail = false) {
       const theme = readChartTheme();
-      for (const m of made) {
+      made.forEach((m, mi) => {
         const { lines: computed } = computeStudy(m.study, feed.candles);
         computed.forEach((ln, i) => {
           const s = m.series[i];
           if (!s) return;
-          if (ln.style === "histogram") {
-            s.setData(
-              ln.points.map((pt) => ({ time: ts(pt.time), value: pt.value, color: pt.value >= 0 ? theme.upMuted : theme.downMuted })),
-            );
+          const last = ln.points[ln.points.length - 1]?.time ?? null;
+          if (tail && drawn[mi]![i] !== null) {
+            for (const pt of tailFrom(ln.points, drawn[mi]![i]!)) put(s, pointOf(ln, pt, theme));
           } else {
-            s.setData(ln.points.map((pt) => ({ time: ts(pt.time), value: pt.value })));
+            fill(s, ln.points.map((pt) => pointOf(ln, pt, theme)));
           }
+          drawn[mi]![i] = last;
         });
-      }
+      });
     }
     draw();
-    // Recompute on new history at once, and on live ticks at most once a second.
+    // New history redraws at once. Live ticks: with Smart refresh, only the newest points, as
+    // often as this pane may redraw; without it, everything once a second as before.
     let pending: ReturnType<typeof setTimeout> | null = null;
     const unsub = feed.subscribe((event) => {
       if (event === "history") return draw();
+      if (refresh.smart) return refresh.request(paneId, "studies", () => draw(true));
       if (!pending) pending = setTimeout(() => ((pending = null), draw()), 1000);
     });
     return () => {
@@ -709,6 +841,7 @@ export function ChartPane({
       <div ref={containerRef} className="chart-canvas" />
       <div ref={legendRef} className="chart-legend">
         <span className="chart-symbol">{label ?? symbol}</span>
+        {style !== "candles" && <span className="chart-style-tag">{STYLE_LABEL[style]}</span>}
         <MoodBadge feed={feed} />
         {compare && (
           <span className="chart-compare" style={{ color: COMPARE_COLOR }} title={`${compare.label} is scaled to meet ${symbol} at the dot, so both lines show % change from the same bar.`}>

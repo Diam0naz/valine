@@ -1,76 +1,234 @@
 // Technical read of a candle series, and the chart studies the chat can draw. Pure: runs in the
 // browser (to draw) and on the server (for the chat's analyze_chart tool). Indicator math is the
 // attention-fi terminal's (./indicators.ts).
-import { atr, bollinger, ema, macd, rsi, sma, vwap, type LinePoint } from "./indicators.ts";
+import {
+  alma,
+  atr,
+  bollinger,
+  dema,
+  donchian,
+  ema,
+  hma,
+  ichimoku,
+  kama,
+  macd,
+  obv,
+  psar,
+  rsi,
+  sma,
+  stochastic,
+  supertrend,
+  tema,
+  vwap,
+  vwma,
+  wma,
+  zlema,
+  type LinePoint,
+} from "./indicators.ts";
+import { adx, cci, keltner, mfi, roc, stochRsi, williamsR } from "./indicators-more.ts";
 import type { Candle } from "./types";
 
 /* ------------------------------------------------------------- studies */
 
-export const STUDY_TYPES = ["ema", "sma", "bollinger", "vwap", "rsi", "macd"] as const;
-export type StudyType = (typeof STUDY_TYPES)[number];
+export const STUDY_GROUPS = ["Averages", "Bands", "Trend", "Momentum", "Volume and volatility"] as const;
+export type StudyGroup = (typeof STUDY_GROUPS)[number];
 
-/** An indicator on the chart. Oscillators (rsi, macd) draw in a band under the candles. */
+interface StudyInfo {
+  name: string;
+  group: StudyGroup;
+  /** Draws in its own band under the candles (otherwise over the price). */
+  osc: boolean;
+  /** Default length; undefined when it takes none. */
+  period?: number;
+  /** One line of what it shows, for the menu and the chat. */
+  about: string;
+}
+
+export const STUDY_INFO = {
+  ema: { name: "EMA", group: "Averages", osc: false, period: 20, about: "Exponential moving average: leans on recent bars." },
+  sma: { name: "SMA", group: "Averages", osc: false, period: 50, about: "Simple moving average of closes." },
+  wma: { name: "WMA", group: "Averages", osc: false, period: 20, about: "Weighted average: newer bars count more." },
+  hma: { name: "HMA", group: "Averages", osc: false, period: 21, about: "Hull average: smooth and quick to turn." },
+  dema: { name: "DEMA", group: "Averages", osc: false, period: 20, about: "Double EMA: less lag than an EMA." },
+  tema: { name: "TEMA", group: "Averages", osc: false, period: 20, about: "Triple EMA: even less lag." },
+  zlema: { name: "ZLEMA", group: "Averages", osc: false, period: 20, about: "Zero-lag EMA." },
+  kama: { name: "KAMA", group: "Averages", osc: false, period: 10, about: "Kaufman adaptive average: flat in chop, fast in trends." },
+  alma: { name: "ALMA", group: "Averages", osc: false, period: 9, about: "Arnaud Legoux average: smooth with little lag." },
+  vwma: { name: "VWMA", group: "Averages", osc: false, period: 20, about: "Volume-weighted average." },
+  vwap: { name: "VWAP", group: "Averages", osc: false, about: "Volume-weighted average price over the loaded bars." },
+  bollinger: { name: "BB", group: "Bands", osc: false, period: 20, about: "Bollinger bands: average plus and minus 2 standard deviations." },
+  keltner: { name: "KC", group: "Bands", osc: false, period: 20, about: "Keltner channel: EMA plus and minus 2 ATR." },
+  donchian: { name: "DC", group: "Bands", osc: false, period: 20, about: "Donchian channel: highest high and lowest low." },
+  supertrend: { name: "Supertrend", group: "Trend", osc: false, period: 10, about: "Trailing line that flips sides when the trend turns (3 ATR)." },
+  psar: { name: "PSAR", group: "Trend", osc: false, about: "Parabolic SAR dots: a trailing stop that speeds up." },
+  ichimoku: { name: "Ichimoku", group: "Trend", osc: false, about: "Ichimoku lines and cloud (9, 26, 52)." },
+  adx: { name: "ADX", group: "Trend", osc: true, period: 14, about: "Trend strength, with +DI and -DI for its direction." },
+  rsi: { name: "RSI", group: "Momentum", osc: true, period: 14, about: "Relative strength, 0 to 100; 70 and 30 marked." },
+  macd: { name: "MACD", group: "Momentum", osc: true, about: "MACD 12 26 9 with its histogram." },
+  stoch: { name: "Stoch", group: "Momentum", osc: true, period: 14, about: "Stochastic %K and %D; 80 and 20 marked." },
+  stochrsi: { name: "StochRSI", group: "Momentum", osc: true, period: 14, about: "Stochastic of RSI: a faster RSI." },
+  cci: { name: "CCI", group: "Momentum", osc: true, period: 20, about: "Commodity channel index; ±100 marked." },
+  willr: { name: "%R", group: "Momentum", osc: true, period: 14, about: "Williams %R, 0 to -100." },
+  roc: { name: "ROC", group: "Momentum", osc: true, period: 12, about: "Rate of change: % move over the period." },
+  mfi: { name: "MFI", group: "Volume and volatility", osc: true, period: 14, about: "Money flow index: RSI weighted by volume." },
+  obv: { name: "OBV", group: "Volume and volatility", osc: true, about: "On-balance volume: running total of up and down volume." },
+  atr: { name: "ATR", group: "Volume and volatility", osc: true, period: 14, about: "Average true range: how far a bar moves." },
+} as const satisfies Record<string, StudyInfo>;
+
+export type StudyType = keyof typeof STUDY_INFO;
+export const STUDY_TYPES = Object.keys(STUDY_INFO) as StudyType[];
+
+/** An indicator on the chart. Oscillators draw in a band under the candles. */
 export interface Study {
   type: StudyType;
   period?: number;
 }
 
-export const isOscillator = (t: StudyType) => t === "rsi" || t === "macd";
-
-const DEFAULT_PERIOD: Record<StudyType, number | undefined> = {
-  ema: 20,
-  sma: 50,
-  bollinger: 20,
-  vwap: undefined,
-  rsi: 14,
-  macd: undefined,
-};
+const info = (t: StudyType): StudyInfo => STUDY_INFO[t];
+export const isOscillator = (t: StudyType) => info(t).osc;
+export const defaultPeriod = (t: StudyType): number | undefined => info(t).period;
 
 export function studyLabel(s: Study): string {
-  const p = s.period ?? DEFAULT_PERIOD[s.type];
+  const p = s.period ?? defaultPeriod(s.type);
   if (s.type === "macd") return "MACD 12 26 9";
   if (s.type === "bollinger") return `BB ${p} 2`;
-  return p ? `${s.type.toUpperCase()} ${p}` : s.type.toUpperCase();
+  if (s.type === "keltner") return `KC ${p} 2`;
+  if (s.type === "supertrend") return `Supertrend ${p} 3`;
+  if (s.type === "ichimoku") return "Ichimoku 9 26 52";
+  return p ? `${info(s.type).name} ${p}` : info(s.type).name;
 }
 
-export const studyKey = (s: Study) => `${s.type}:${s.period ?? DEFAULT_PERIOD[s.type] ?? ""}`;
+export const studyKey = (s: Study) => `${s.type}:${s.period ?? defaultPeriod(s.type) ?? ""}`;
 
-/** Normalises a study from the chat; null if unusable. */
+/** Normalises a study from the chat or saved state; null if unusable. */
 export function parseStudy(input: unknown): Study | null {
   const o = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const type = STUDY_TYPES.find((t) => t === o.type);
   if (!type) return null;
+  const def = defaultPeriod(type);
+  if (def === undefined) return { type };
   const p = Number(o.period);
-  const period = Number.isInteger(p) && p >= 2 && p <= 400 ? p : DEFAULT_PERIOD[type];
-  return period === undefined ? { type } : { type, period };
+  const period = Number.isInteger(p) && p >= 2 && p <= 400 ? p : def;
+  return { type, period };
 }
 
 export interface StudyLine {
   key: string;
+  /** Values may be NaN where the line has a gap (Supertrend's inactive side). */
   points: LinePoint[];
-  /** "histogram" draws bars (MACD histogram); otherwise a line. */
-  style?: "histogram";
+  /** histogram: bars; dots: markers only; dashed: a dashed line. Otherwise a solid line. */
+  style?: "histogram" | "dots" | "dashed";
+  /** Colour by meaning instead of the study's own colour. */
+  tone?: "up" | "down" | "accent" | "muted";
 }
+
+/** Values one per candle back to points; leading NaNs dropped, later ones kept as gaps. */
+function pts(candles: Candle[], values: number[]): LinePoint[] {
+  const out: LinePoint[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const v = values[i]!;
+    if (out.length === 0 && !Number.isFinite(v)) continue;
+    out.push({ time: candles[i]!.time, value: v });
+  }
+  return out;
+}
+
+const one = (key: string, points: LinePoint[]) => ({ lines: [{ key, points }] as StudyLine[], refs: [] as number[] });
 
 /** Computes a study's lines from candles. Reference levels (RSI 30/70) come back in `refs`. */
 export function computeStudy(s: Study, candles: Candle[]): { lines: StudyLine[]; refs: number[] } {
-  const period = s.period ?? DEFAULT_PERIOD[s.type] ?? 14;
+  const period = s.period ?? defaultPeriod(s.type) ?? 14;
   switch (s.type) {
     case "ema":
-      return { lines: [{ key: "ema", points: ema(candles, period, "close") }], refs: [] };
+      return one("ema", ema(candles, period, "close"));
     case "sma":
-      return { lines: [{ key: "sma", points: sma(candles, period, "close") }], refs: [] };
+      return one("sma", sma(candles, period, "close"));
+    case "wma":
+      return one("wma", wma(candles, period, "close"));
+    case "hma":
+      return one("hma", hma(candles, period, "close"));
+    case "dema":
+      return one("dema", dema(candles, period, "close"));
+    case "tema":
+      return one("tema", tema(candles, period, "close"));
+    case "zlema":
+      return one("zlema", zlema(candles, period, "close"));
+    case "kama":
+      return one("kama", kama(candles, period, 2, 30, "close"));
+    case "alma":
+      return one("alma", alma(candles, period, 0.85, 6, "close"));
+    case "vwma":
+      return one("vwma", vwma(candles, period, "close"));
     case "vwap":
-      return { lines: [{ key: "vwap", points: vwap(candles) }], refs: [] };
+      return one("vwap", vwap(candles));
     case "bollinger": {
       const b = bollinger(candles, period, 2, "close");
       return {
         lines: [
           { key: "upper", points: b.upper },
-          { key: "basis", points: b.basis },
+          { key: "basis", points: b.basis, style: "dashed" },
           { key: "lower", points: b.lower },
         ],
         refs: [],
+      };
+    }
+    case "keltner": {
+      const k = keltner(candles, period);
+      return {
+        lines: [
+          { key: "upper", points: pts(candles, k.upper) },
+          { key: "basis", points: pts(candles, k.basis), style: "dashed" },
+          { key: "lower", points: pts(candles, k.lower) },
+        ],
+        refs: [],
+      };
+    }
+    case "donchian": {
+      const d = donchian(candles, period);
+      return {
+        lines: [
+          { key: "upper", points: d.upper },
+          { key: "middle", points: d.middle, style: "dashed" },
+          { key: "lower", points: d.lower },
+        ],
+        refs: [],
+      };
+    }
+    case "supertrend": {
+      const st = supertrend(candles, period, 3);
+      const trim = (p: LinePoint[]) => p.slice(Math.max(0, p.findIndex((x) => Number.isFinite(x.value))));
+      return {
+        lines: [
+          { key: "up", points: trim(st.up), tone: "up" },
+          { key: "down", points: trim(st.down), tone: "down" },
+        ],
+        refs: [],
+      };
+    }
+    case "psar":
+      return { lines: [{ key: "psar", points: psar(candles, 0.02, 0.2), style: "dots" }], refs: [] };
+    case "ichimoku": {
+      const ic = ichimoku(candles, 9, 26, 52, 26);
+      return {
+        lines: [
+          { key: "tenkan", points: ic.tenkan, tone: "accent" },
+          { key: "kijun", points: ic.kijun, tone: "down" },
+          { key: "senkouA", points: ic.senkouA, tone: "up", style: "dashed" },
+          { key: "senkouB", points: ic.senkouB, tone: "down", style: "dashed" },
+          { key: "chikou", points: ic.chikou, tone: "muted" },
+        ],
+        refs: [],
+      };
+    }
+    case "adx": {
+      const a = adx(candles, period);
+      return {
+        lines: [
+          { key: "adx", points: pts(candles, a.adx) },
+          { key: "plus", points: pts(candles, a.plus), tone: "up" },
+          { key: "minus", points: pts(candles, a.minus), tone: "down" },
+        ],
+        refs: [25],
       };
     }
     case "rsi":
@@ -80,12 +238,44 @@ export function computeStudy(s: Study, candles: Candle[]): { lines: StudyLine[];
       return {
         lines: [
           { key: "histogram", points: m.histogram, style: "histogram" },
-          { key: "macd", points: m.macd },
-          { key: "signal", points: m.signal },
+          { key: "macd", points: m.macd, tone: "accent" },
+          { key: "signal", points: m.signal, tone: "down" },
         ],
         refs: [0],
       };
     }
+    case "stoch": {
+      const st = stochastic(candles, period, 3, 3);
+      return {
+        lines: [
+          { key: "k", points: st.k },
+          { key: "d", points: st.d, tone: "down" },
+        ],
+        refs: [20, 80],
+      };
+    }
+    case "stochrsi": {
+      const st = stochRsi(candles, period);
+      return {
+        lines: [
+          { key: "k", points: pts(candles, st.k) },
+          { key: "d", points: pts(candles, st.d), tone: "down" },
+        ],
+        refs: [20, 80],
+      };
+    }
+    case "cci":
+      return { lines: [{ key: "cci", points: pts(candles, cci(candles, period)) }], refs: [-100, 100] };
+    case "willr":
+      return { lines: [{ key: "willr", points: pts(candles, williamsR(candles, period)) }], refs: [-80, -20] };
+    case "roc":
+      return { lines: [{ key: "roc", points: pts(candles, roc(candles, period)) }], refs: [0] };
+    case "mfi":
+      return { lines: [{ key: "mfi", points: pts(candles, mfi(candles, period)) }], refs: [20, 80] };
+    case "obv":
+      return one("obv", obv(candles));
+    case "atr":
+      return one("atr", atr(candles, period));
   }
 }
 

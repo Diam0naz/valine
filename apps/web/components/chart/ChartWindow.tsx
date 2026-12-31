@@ -7,7 +7,11 @@ import { savedAt as savedLabel } from "@/lib/offline/fetch";
 import { isOffline } from "@/lib/offline/status";
 import { knownMint } from "@/lib/known-tokens";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { STUDY_TYPES, studyKey, studyLabel, type Study } from "@/lib/chart/analysis";
+import { STUDY_GROUPS, STUDY_INFO, STUDY_TYPES, defaultPeriod, parseStudy, studyKey, studyLabel, type Study } from "@/lib/chart/analysis";
+import { MAX_STUDIES } from "@/lib/chart/actions";
+import { refresh, useRefresh } from "@/lib/chart/refresh";
+import type { RefreshStats } from "@/lib/chart/scheduler";
+import { CHART_STYLES, STYLE_ABOUT, STYLE_LABEL, type ChartStyle } from "@/lib/chart/styles";
 import { CandleFeed, useCandleFeed, useOptionalFeed } from "@/lib/chart/feed";
 import { useReplay, type ReplayFeed } from "@/lib/chart/replay";
 import { pct, ruleChanges } from "@/lib/chart/signals";
@@ -35,15 +39,16 @@ const LAYOUT_OPTIONS: { value: Layout; label: string; glyph: string }[] = [
 ];
 const QUICK_COMPARE = ["BTC", "SOL", "ETH", "JUP"];
 const REPLAY_SPEEDS = [1, 3, 10];
+/** One-tap favourites at the top of the indicator menu. */
 const QUICK_STUDIES: Study[] = [
   { type: "ema", period: 20 },
   { type: "ema", period: 50 },
   { type: "ema", period: 200 },
-  { type: "sma", period: 50 },
   { type: "bollinger", period: 20 },
   { type: "vwap" },
   { type: "rsi", period: 14 },
   { type: "macd" },
+  { type: "supertrend", period: 10 },
 ];
 
 /** The chart window: toolbar for the active pane, the drawing rail, and a grid of 1-4 charts. */
@@ -138,27 +143,89 @@ function Toolbar({ pane, index }: { pane: PaneSpec; index: number }) {
           </button>
         ))}
       </div>
+      <StyleMenu pane={pane} index={index} />
       <IndicatorMenu pane={pane} index={index} />
       <ScaleMenu pane={pane} index={index} />
+      <SpeedMeter />
       <ReplayButton index={index} />
       <Stats pane={pane} />
     </div>
   );
 }
 
-function IndicatorMenu({ pane, index }: { pane: PaneSpec; index: number }) {
-  const setPane = useTerminal((s) => s.setPane);
-  const [open, setOpen] = useState(false);
+/** Closes a menu on a press outside it. */
+function useOutside(open: boolean, close: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [open]);
+    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && close();
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
+  }, [open, close]);
+  return ref;
+}
+
+/** How the price is drawn: candles, Heikin Ashi, bars, a line… */
+function StyleMenu({ pane, index }: { pane: PaneSpec; index: number }) {
+  const setPane = useTerminal((s) => s.setPane);
+  const [open, setOpen] = useState(false);
+  const ref = useOutside(open, useCallback(() => setOpen(false), []));
+  const style: ChartStyle = pane.style ?? "candles";
+  const pick = (st: ChartStyle) => {
+    setPane(index, { style: st === "candles" ? undefined : st });
+    setOpen(false);
+  };
+  return (
+    <div className="menu" ref={ref}>
+      <button type="button" className={`tool-button${style !== "candles" ? " on" : ""}`} onClick={() => setOpen((v) => !v)} aria-expanded={open} title="Chart style">
+        {STYLE_GLYPH[style]} {style === "candles" ? "Style" : STYLE_LABEL[style]}
+      </button>
+      {open && (
+        <div className="menu-pop style-pop">
+          {CHART_STYLES.map((st) => (
+            <button key={st} type="button" className={`menu-row${st === style ? " on" : ""}`} onClick={() => pick(st)} title={STYLE_ABOUT[st]}>
+              <span>
+                <span className="style-glyph">{STYLE_GLYPH[st]}</span> {STYLE_LABEL[st]}
+              </span>
+              <span className="check">{st === style ? "✓" : ""}</span>
+            </button>
+          ))}
+          <p className="menu-note">{STYLE_ABOUT[style]}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STYLE_GLYPH: Record<ChartStyle, string> = {
+  candles: "▮",
+  hollow: "▯",
+  heikin: "▰",
+  bars: "╫",
+  line: "╱",
+  steps: "┘",
+  area: "◣",
+  baseline: "⫶",
+};
+
+function IndicatorMenu({ pane, index }: { pane: PaneSpec; index: number }) {
+  const setPane = useTerminal((s) => s.setPane);
+  const [open, setOpen] = useState(false);
+  const [find, setFind] = useState("");
+  const ref = useOutside(open, useCallback(() => setOpen(false), []));
   const has = (s: Study) => pane.studies.some((x) => studyKey(x) === studyKey(s));
+  const full = pane.studies.length >= MAX_STUDIES;
   const toggle = (s: Study) =>
-    setPane(index, { studies: has(s) ? pane.studies.filter((x) => studyKey(x) !== studyKey(s)) : [...pane.studies, s].slice(-5) });
+    setPane(index, { studies: has(s) ? pane.studies.filter((x) => studyKey(x) !== studyKey(s)) : [...pane.studies, s].slice(-MAX_STUDIES) });
+  const remove = (i: number) => setPane(index, { studies: pane.studies.filter((_, j) => j !== i) });
+  const setPeriod = (i: number, period: number) => {
+    const next = parseStudy({ ...pane.studies[i], period });
+    if (!next) return;
+    setPane(index, { studies: pane.studies.map((s, j) => (j === i ? next : s)) });
+  };
+  const q = find.trim().toLowerCase();
+  const matches = (t: (typeof STUDY_TYPES)[number]) =>
+    !q || t.includes(q) || STUDY_INFO[t].name.toLowerCase().includes(q) || STUDY_INFO[t].about.toLowerCase().includes(q);
 
   return (
     <div className="menu" ref={ref}>
@@ -166,14 +233,147 @@ function IndicatorMenu({ pane, index }: { pane: PaneSpec; index: number }) {
         ƒx Indicators{pane.studies.length ? ` · ${pane.studies.length}` : ""}
       </button>
       {open && (
-        <div className="menu-pop">
-          {QUICK_STUDIES.map((s) => (
-            <button key={studyKey(s)} type="button" className={`menu-row${has(s) ? " on" : ""}`} onClick={() => toggle(s)}>
-              <span>{studyLabel(s)}</span>
-              <span className="check">{has(s) ? "✓" : ""}</span>
-            </button>
-          ))}
-          <p className="menu-note">Up to 5. The chat can add these too ({STUDY_TYPES.join(", ")}).</p>
+        <div className="menu-pop ind-pop">
+          {pane.studies.length > 0 && (
+            <div className="ind-on">
+              <span className="label">On this chart</span>
+              {pane.studies.map((s, i) => (
+                <div key={studyKey(s)} className="ind-row on">
+                  <span title={STUDY_INFO[s.type].about}>{STUDY_INFO[s.type].name}</span>
+                  {defaultPeriod(s.type) !== undefined ? (
+                    <input
+                      type="number"
+                      min={2}
+                      max={400}
+                      defaultValue={s.period ?? defaultPeriod(s.type)}
+                      aria-label={`${STUDY_INFO[s.type].name} length`}
+                      onBlur={(e) => setPeriod(i, Number(e.target.value))}
+                      onKeyDown={(e) => e.key === "Enter" && setPeriod(i, Number((e.target as HTMLInputElement).value))}
+                    />
+                  ) : (
+                    <span className="ind-fixed">{studyLabel(s).replace(STUDY_INFO[s.type].name, "").trim()}</span>
+                  )}
+                  <button type="button" className="ind-x" onClick={() => remove(i)} aria-label={`Remove ${studyLabel(s)}`}>
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="chip-row">
+            {QUICK_STUDIES.map((s) => (
+              <button key={studyKey(s)} type="button" className={`chip${has(s) ? " on" : ""}`} disabled={full && !has(s)} onClick={() => toggle(s)}>
+                {studyLabel(s)}
+              </button>
+            ))}
+          </div>
+          <input className="ind-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find an indicator" aria-label="Find an indicator" />
+          <div className="ind-list">
+            {STUDY_GROUPS.map((g) => {
+              const types = STUDY_TYPES.filter((t) => STUDY_INFO[t].group === g && matches(t));
+              if (!types.length) return null;
+              return (
+                <div key={g}>
+                  <span className="label">{g}</span>
+                  {types.map((t) => {
+                    const s: Study = defaultPeriod(t) === undefined ? { type: t } : { type: t, period: defaultPeriod(t) };
+                    const on = pane.studies.some((x) => x.type === t);
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        className={`menu-row${on ? " on" : ""}`}
+                        disabled={full && !has(s)}
+                        onClick={() => toggle(s)}
+                        title={STUDY_INFO[t].about}
+                      >
+                        <span>
+                          {STUDY_INFO[t].name} <span className="ind-about">{STUDY_INFO[t].about}</span>
+                        </span>
+                        <span className="check">{has(s) ? "✓" : ""}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+          <p className="menu-note">
+            Up to {MAX_STUDIES} per chart. Change a length in &ldquo;On this chart&rdquo;. The chat can add any of these too.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Smart refresh and its speed meter: frames a second, chart work per frame, and how many live
+ * updates were merged or held back for panes you can't see. Turning it off shows the difference.
+ */
+function SpeedMeter() {
+  const { smart, meter, setSmart, setMeter } = useRefresh();
+  const ref = useOutside(meter, useCallback(() => setMeter(false), [setMeter]));
+  const [st, setSt] = useState<(RefreshStats & { fps: number }) | null>(null);
+  useEffect(() => {
+    if (!meter) return;
+    let frames = 0;
+    let raf = requestAnimationFrame(function count() {
+      frames++;
+      raf = requestAnimationFrame(count);
+    });
+    refresh.takeStats();
+    const timer = setInterval(() => {
+      setSt({ ...refresh.takeStats(), fps: frames });
+      frames = 0;
+    }, 1000);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearInterval(timer);
+    };
+  }, [meter]);
+  const saved = st && st.requested > 0 ? Math.round((1 - st.drawn / st.requested) * 100) : 0;
+  return (
+    <div className="menu" ref={ref}>
+      <button
+        type="button"
+        className={`tool-button${smart ? " on" : ""}`}
+        onClick={() => setMeter(!meter)}
+        aria-expanded={meter}
+        title="Smart refresh: the chart you're using redraws first, hidden charts rest, live ticks are merged"
+      >
+        ⚡{meter && st ? ` ${st.fps} fps` : ""}
+      </button>
+      {meter && (
+        <div className="menu-pop speed-pop">
+          <label className="speed-toggle">
+            <input type="checkbox" checked={smart} onChange={(e) => setSmart(e.target.checked)} /> Smart refresh
+          </label>
+          <p className="menu-note">
+            {smart
+              ? "The chart you're using redraws every frame. Other charts slow down only when the work gets heavy, and charts you can't see rest until you come back. Live ticks that land in the same frame are drawn once, and only the newest bars are redrawn."
+              : "Off: every tick is drawn the moment it arrives, and indicators redraw in full once a second."}
+          </p>
+          {st ? (
+            <dl className="speed-stats">
+              <dt>Frames a second</dt>
+              <dd>{st.fps}</dd>
+              <dt>Chart work per frame</dt>
+              <dd>
+                {st.avgMs.toFixed(1)} ms <span className="ind-about">worst {st.maxMs.toFixed(1)}</span>
+              </dd>
+              <dt>Live updates</dt>
+              <dd>
+                {st.requested}/s{smart && st.requested > 0 ? <span className="ind-about"> {saved}% merged or held</span> : null}
+              </dd>
+              <dt>Charts resting</dt>
+              <dd>
+                {st.asleep} of {st.panes}
+              </dd>
+            </dl>
+          ) : (
+            <p className="menu-note">Measuring…</p>
+          )}
         </div>
       )}
     </div>
@@ -573,6 +773,7 @@ function ChartCell({ index, pane, active, multi }: { index: number; pane: PaneSp
         compare={compare}
         picking={picking}
         onPick={onPick}
+        style={pane.style ?? "candles"}
       />
       {dragNote && <span className="chart-drag-note">{dragNote}</span>}
       {picking && <span className="chart-pick-note">Click the bar to start from. The bars after it are hidden. Esc cancels.</span>}

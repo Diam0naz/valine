@@ -4,6 +4,7 @@ import { preparePlan } from "@/lib/portfolio/prepare";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { studyKey, studyLabel, type Study } from "@/lib/chart/analysis";
+import { MAX_STUDIES } from "@/lib/chart/actions";
 import type { Timeframe } from "@/lib/chart/types";
 import {
   chartKey,
@@ -89,7 +90,7 @@ function withHistory(s: TerminalState, key: string): Pick<TerminalState, "past" 
 function mergeStudies(cur: Study[], add: Study[]): Study[] {
   const next = [...cur];
   for (const s of add) if (!next.some((n) => studyKey(n) === studyKey(s))) next.push(s);
-  return next.slice(-5);
+  return next.slice(-MAX_STUDIES);
 }
 
 export const useTerminal = create<TerminalState>()(
@@ -225,6 +226,7 @@ export const useTerminal = create<TerminalState>()(
               patch.studies = studies;
               if (a.scale) patch.scale = a.scale;
               if (a.compare !== undefined) patch.compare = a.compare ?? undefined;
+              if (a.style) patch.style = a.style === "candles" ? undefined : a.style;
               get().setPane(i, patch);
               get().setActivePane(i);
               break;
@@ -299,6 +301,7 @@ export function terminalSnapshot(): TerminalView {
       drawings: (s.drawings[chartKey(p.symbol)] ?? []).map(summarizeDrawing),
       ...(p.scale === "log" ? { scale: "log" as const } : {}),
       ...(p.compare ? { compare: p.compare } : {}),
+      ...(p.style ? { style: p.style } : {}),
     })),
     watchlist: s.watchlist,
     open: s.open,

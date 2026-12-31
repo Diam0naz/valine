@@ -52,6 +52,32 @@ cp .env.example apps/web/.env.local   # then set GEMINI_API_KEY and/or ANTHROPIC
 | `pnpm build:program` | `anchor build` |
 | `pnpm test:program` | Build the program and run its LiteSVM tests |
 
+## The chart
+
+**Styles:** candles, hollow candles, Heikin Ashi, bars (OHLC), line, step line, area and baseline
+(`apps/web/lib/chart/styles.ts`), from the Style menu or the chat.
+
+**Indicators:** 28 in five groups, up to 8 per chart, each with its own length
+(`apps/web/lib/chart/analysis.ts`; the newer ones are in `indicators-more.ts`):
+- Averages: EMA, SMA, WMA, HMA, DEMA, TEMA, ZLEMA, KAMA, ALMA, VWMA, VWAP
+- Bands: Bollinger, Keltner, Donchian
+- Trend: Supertrend, Parabolic SAR, Ichimoku, ADX with +DI and -DI
+- Momentum: RSI, MACD, Stochastic, Stochastic RSI, CCI, Williams %R, ROC
+- Volume and volatility: MFI, OBV, ATR
+
+**Smart refresh** (`apps/web/lib/chart/scheduler.ts`, the ⚡ button): live redraws go through
+one scheduler for the whole page.
+- Ticks that land in the same frame are merged into one redraw.
+- Only the newest bars are sent to the chart, indicators included; before, every indicator was
+  redrawn in full once a second.
+- The chart you're using redraws every frame. The other charts on screen keep up while chart work
+  is cheap, and slow to 4 or 1 redraws a second when a frame of it gets expensive (measured, not
+  guessed).
+- Charts off screen or in a hidden tab rest, and catch up in one go when you come back.
+
+The ⚡ meter shows frames a second, chart work per frame, live updates merged or held back, and
+how many charts are resting. It can switch Smart refresh off to compare.
+
 ## How the chat works
 
 `/api/chat` tries a free Gemini model first and falls back to Claude

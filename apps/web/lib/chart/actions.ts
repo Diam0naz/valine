@@ -32,7 +32,7 @@ export interface ChartAction {
 
 const SYMBOL_RE = /^[A-Z0-9]{1,15}$/;
 export const MAX_LEVELS = 12;
-export const MAX_STUDIES = 5;
+export const MAX_STUDIES = 8;
 
 export const parseTimeframe = (v: unknown): Timeframe | undefined => TIMEFRAMES.find((t) => t === v);
 
