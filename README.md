@@ -152,6 +152,10 @@ tried, and "Passes the luck check" (95% or more) or "Could be luck". Logic: `app
 - **Strategy log:** every idea tested on this device (rule, settings, token), marked survived,
   unproven or died with the reason, newest first, with a note field and "Review with the coach".
   Survived needs walk-forward plus the luck and history checks. Logic: `apps/web/lib/lab/log.ts`.
+- **Per trade (31 Dec):** results show profit per round trip, average win against average loss
+  (and how many losses one win pays for), and the win rate needed to break even, with one line on
+  which kind of rule it is: one that wins rarely but big, or one that wins often but loses more than
+  it makes. Logic: `tradeStats` in `apps/web/lib/lab/engine.ts`.
 
 ### Referral fee
 

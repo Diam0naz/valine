@@ -55,6 +55,17 @@ export interface Metrics {
   trades: number;
   /** round trips that closed with a gain, after costs */
   winRate: number | null;
+  /** completed round trips (in from flat, back to flat; an open one at the end counts at its last value) */
+  roundTrips: number;
+  /** profit per round trip: the average return of one, after costs, decimal */
+  avgTrade: number | null;
+  /** average gain of the winning round trips, and average loss of the losing ones (negative), decimal */
+  avgWin: number | null;
+  avgLoss: number | null;
+  /** average win ÷ average loss: how many losses one win pays for */
+  payoff: number | null;
+  /** the win rate a rule with this payoff needs just to break even: 1 ÷ (1 + payoff) */
+  breakEvenWinRate: number | null;
   /** share of days with money in the market */
   exposure: number;
   costsPaid: number;
@@ -204,9 +215,23 @@ export function metricsOf(
     calmar: maxDrawdown > 0 ? cagr / maxDrawdown : null,
     trades,
     winRate: trips.length ? trips.filter((t) => t.ret > 0).length / trips.length : null,
+    ...tradeStats(trips),
     exposure: equity.length ? investedDays / equity.length : 0,
     costsPaid,
   };
+}
+
+/**
+ * Profit per round trip and the shape of wins and losses (added 31 Dec): a rule that wins 1 time in 10
+ * can still pay if each win is big enough, which a win rate alone hides.
+ */
+export function tradeStats(trips: readonly { ret: number }[]): Pick<Metrics, "roundTrips" | "avgTrade" | "avgWin" | "avgLoss" | "payoff" | "breakEvenWinRate"> {
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const rets = trips.map((t) => t.ret);
+  const avgWin = mean(rets.filter((r) => r > 0));
+  const avgLoss = mean(rets.filter((r) => r < 0));
+  const payoff = avgWin !== null && avgLoss !== null ? avgWin / -avgLoss : null;
+  return { roundTrips: rets.length, avgTrade: mean(rets), avgWin, avgLoss, payoff, breakEvenWinRate: payoff !== null ? 1 / (1 + payoff) : null };
 }
 
 /** Buying on the first counting day and holding: the benchmark every rule has to beat. */
