@@ -38,6 +38,7 @@ export type ChatResult = {
   /** Backtests run this turn, for the browser to count and log. */
   labRuns: LabRunRecord[];
   labRules: CustomSpec[];
+  notes: { text: string; tags: string[] }[];
   /** Pictures to show under the reply. */
   pictures: ChatPicture[];
 };
@@ -107,11 +108,13 @@ export async function chat(
   terminal: TerminalView | null = null,
   pulse: string[] = [],
   lab: LabDigest = EMPTY_LAB,
+  memory: string[] = [],
 ): Promise<ChatResult> {
   // Tell the model what's on screen and what Pulse saw, on the newest message only.
   const head = [
     terminal ? describeTerminal(terminal) : "",
     pulse.length ? `[Pulse pulse, newest first: ${pulse.join(" | ")}]` : "",
+    memory.length ? `[Your notes: ${memory.join(" | ")}]` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -141,7 +144,7 @@ export async function chat(
     if (c.resting && c.record.lastFailure && SKIP_WHILE_RESTING.has(c.record.lastFailure)) continue;
     tries++;
     // A fresh context per try: nothing from a failed try leaks into the next answer.
-    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], labRules: [], pictures: [] };
+    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], labRules: [], notes: [], pictures: [] };
     const t0 = Date.now();
     try {
       const r = await runOne(c, turns, images, ctx, deadline);
@@ -161,6 +164,7 @@ export async function chat(
         overlays: ctx.overlays,
         labRuns: ctx.labRuns,
         labRules: ctx.labRules,
+        notes: ctx.notes,
         pictures: ctx.pictures.slice(0, MAX_PICTURES),
       };
     } catch (err) {

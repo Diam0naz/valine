@@ -51,6 +51,10 @@ function parseTurns(body: unknown): ChatTurn[] | null {
 }
 
 /** Pulse's recent events as the browser summarised them: short lines, at most ten. */
+/** Notes from the user's device memory that bear on this message: short lines, at most three. */
+const parseMemory = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 3).map((s) => s.replace(/[\[\]]/g, "").slice(0, 220)) : [];
+
 const parsePulse = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 10).map((s) => s.slice(0, 200)) : [];
 
@@ -68,8 +72,9 @@ export async function POST(req: Request) {
     const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
     const pulse = parsePulse((body as { pulse?: unknown }).pulse);
     const lab = parseLabDigest((body as { lab?: unknown }).lab);
-    const { reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
-    return Response.json({ reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, pictures });
+    const memory = parseMemory((body as { memory?: unknown }).memory);
+    const { reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, notes, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab, memory);
+    return Response.json({ reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, notes, pictures });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });

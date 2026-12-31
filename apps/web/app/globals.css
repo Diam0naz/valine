@@ -1123,3 +1123,6 @@ button.att-option:hover { border-color: var(--border-strong); }
 .net-chip.mainnet { color: var(--down); }
 .wallet-value.devnet { color: var(--accent); }
 .order-trial { margin: 6px 0 0; font-size: 11px; line-height: 1.5; }
+
+/* What Valine remembers (Coach) */
+.memory-list { margin: 6px 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; line-height: 1.5; }
