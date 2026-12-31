@@ -1,11 +1,11 @@
-import { ChatError, chat } from "@/lib/chat";
+import { ChatError, FRIENDLY, chat } from "@/lib/chat";
 import { parseLabDigest } from "@/lib/lab/log";
 import { parseJournalDigest, parseTradeContext } from "@/lib/orders";
 import { parseTerminalView } from "@/lib/terminal/model";
 import type { ChatImage, ChatTurn } from "@/lib/tools";
 
 export const dynamic = "force-dynamic";
-// Gemini gets up to 70s, then Claude (with tools) needs time of its own.
+// The router tries models in turn inside 105 s (lib/chat.ts).
 export const maxDuration = 120;
 
 const MAX_TURNS = 40;
@@ -59,7 +59,7 @@ export async function POST(req: Request) {
   const turns = parseTurns(body);
   const images = parseImages(body);
   if (!turns || images === null) {
-    return Response.json({ error: "Invalid chat payload" }, { status: 400 });
+    return Response.json({ error: "That message couldn't be sent. Try a shorter message, or fewer or smaller pictures." }, { status: 400 });
   }
 
   try {
@@ -68,13 +68,13 @@ export async function POST(req: Request) {
     const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
     const pulse = parsePulse((body as { pulse?: unknown }).pulse);
     const lab = parseLabDigest((body as { lab?: unknown }).lab);
-    const { reply, provider, model, focus, orders, watches, actions, plans, overlays, labRuns, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
-    return Response.json({ reply, provider, model, focus, orders, watches, actions, plans, overlays, labRuns, pictures });
+    const { reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
+    return Response.json({ reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, pictures });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });
     }
     console.error(err);
-    return Response.json({ error: "Chat failed" }, { status: 500 });
+    return Response.json({ error: FRIENDLY.failed }, { status: 500 });
   }
 }

@@ -80,15 +80,26 @@ how many charts are resting. It can switch Smart refresh off to compare.
 
 ## How the chat works
 
-`/api/chat` tries a free Gemini model first and falls back to Claude
-(`claude-opus-5-5`, paid) when Gemini isn't configured or fails:
+`/api/chat` answers with the best free model for each message, chosen as it comes in
+(`apps/web/lib/models`):
 
-1. **Gemini**, if `GEMINI_API_KEY` is set. Models are tried in order:
-   `gemini-3.8-flash`, `gemini-3.6-flash`, then `gemini-3.5-flash-lite`
-   (override with `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`). On a
-   429/500/503/504 a model is retried twice and then skipped for five minutes.
-   A blocked or empty reply counts as a failure.
-2. **Claude**, on any Gemini failure, through the SDK's tool runner.
+1. **Which models:** every provider with a key on the server lists its models live, every 15
+   minutes. Gemini's Flash models (Pro is paid and left out unless `GEMINI_ALLOW_PAID=1`),
+   OpenRouter's zero-priced models with tool calling (`OPENROUTER_API_KEY`), and Groq's free-tier
+   models (`GROQ_API_KEY`). When a list can't be read, a short built-in list stands in. Claude
+   (`claude-opus-5-5`, paid) is last, only when `ANTHROPIC_API_KEY` is set.
+2. **Which one answers:** each message is a quick ask, an analysis (backtests, setups, levels,
+   strategy, "why", long messages) or one with pictures. Analysis goes to the strongest model,
+   quick asks weigh speed more, and pictures go only to models that can see. Strength is read
+   from the model's name (size, tier, version); speed and reliability come from its real answers.
+3. **When one fails:** the next one is tried, up to five in 105 seconds. A failed model rests: a
+   few minutes when busy or rate limited (as long as the provider asks), six hours when the key
+   has no free quota for it, an hour for the whole provider when its key is refused.
+4. **What the user sees:** plain words ("The assistant is busy right now..."), never key names;
+   the details go to the server log. `GET /api/chat/models` shows the ranking and each model's
+   record, with names only.
+
+The health record lives in the server process, so a fresh instance starts from scratch.
 
 Both providers get the same system prompt and tools (`apps/web/lib/tools.ts`):
 `get_token_info` (Jupiter Tokens and Price APIs), `get_sol_price` (`@valine/price`) and

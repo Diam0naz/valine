@@ -9,33 +9,13 @@ import {
   type Part,
 } from "@google/genai";
 import { SYSTEM_PROMPT, TOOLS, runTool, type ChatImage, type ChatTurn, type ToolContext } from "./tools";
+import { ProviderError } from "./models/openai-compat";
 
-// Same approach as liqline's frontend/lib/agent/llm.ts.
+// Same tool loop as liqline's frontend/lib/agent/llm.ts. Which Gemini model answers, and what to
+// try when it fails, is the router's job (lib/models/catalog, lib/chat.ts): this runs one model.
 
-/** Gemini models to try in order when one is overloaded (503) or rate-limited (429). */
-const GEMINI_CHAIN = [
-  process.env.GEMINI_MODEL || "gemini-3.8-flash",
-  ...(process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash-lite")
-    .split(",")
-    .map((m) => m.trim())
-    .filter(Boolean),
-].filter((m, i, all) => all.indexOf(m) === i);
-
-/** Models that just failed (overload, quota or a hang) are skipped for five minutes. liqline uses one
- * minute; here a free-tier quota 429 or a hang repeated on nearly every message, costing ~30 s each. */
-const coolingUntil = new Map<string, number>();
-const COOL_MS = 5 * 60_000;
-const RETRIES = 2;
-const transient = (e: unknown) => e instanceof ApiError && [429, 500, 503, 504].includes(e.status);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// Beyond liqline: a model that hangs (seen here for over 3 minutes) is cut off and
-// skipped like an overloaded one, and the whole Gemini turn has a time budget, so the
-// Claude fallback still has time to answer inside the route's maxDuration.
+/** One call may take this long before the model counts as hung. */
 const CALL_TIMEOUT_MS = 30_000;
-const TURN_BUDGET_MS = 70_000;
-const stalled = (e: unknown) =>
-  e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /fetch failed/i.test(e.message));
 
 /** Tool rounds per message. */
 const MAX_ROUNDS = 4;
@@ -46,42 +26,19 @@ function gemini(): GoogleGenAI {
   return client;
 }
 
-async function generate(
-  ai: GoogleGenAI,
-  req: Omit<GenerateContentParameters, "model">,
-  pinned: { model: string | null },
-  deadline: number,
-): Promise<GenerateContentResponse> {
-  const now = Date.now();
-  const fresh = GEMINI_CHAIN.filter((m) => (coolingUntil.get(m) ?? 0) <= now);
-  // Within one turn, stay on the model that answered: thought signatures belong to it.
-  const chain = pinned.model ? [pinned.model] : fresh.length ? fresh : GEMINI_CHAIN;
-  let last: unknown;
-  for (const model of chain) {
-    for (let attempt = 0; attempt < RETRIES; attempt++) {
-      const left = deadline - Date.now();
-      if (left < 1_000) throw new Error(`Gemini ran out of its ${TURN_BUDGET_MS / 1000}s budget`, { cause: last });
-      const started = Date.now();
-      try {
-        const res = await ai.models.generateContent({
-          ...req,
-          model,
-          config: { ...req.config, abortSignal: AbortSignal.timeout(Math.min(CALL_TIMEOUT_MS, left)) },
-        });
-        pinned.model = model;
-        return res;
-      } catch (e) {
-        last = e;
-        const why = e instanceof ApiError ? `HTTP ${e.status}` : e instanceof Error ? e.name : String(e);
-        console.warn(`[gemini] ${model} attempt ${attempt + 1} failed after ${Date.now() - started}ms: ${why}`);
-        if (stalled(e)) break; // don't wait on a hung model twice: cool it and try the next
-        if (!transient(e)) throw e;
-        await sleep(800 * (attempt + 1));
-      }
+async function generate(ai: GoogleGenAI, req: Omit<GenerateContentParameters, "model">, model: string, deadline: number): Promise<GenerateContentResponse> {
+  const left = deadline - Date.now();
+  if (left < 1_500) throw new ProviderError(`${model} ran out of time`);
+  try {
+    return await ai.models.generateContent({ ...req, model, config: { ...req.config, abortSignal: AbortSignal.timeout(Math.min(CALL_TIMEOUT_MS, left)) } });
+  } catch (e) {
+    if (e instanceof ApiError) {
+      // A 429 says how long to wait, as retryDelay "37s".
+      const wait = /retry(?:Delay)?\W*(\d+(?:\.\d+)?)s/i.exec(e.message);
+      throw new ProviderError(`${model}: HTTP ${e.status} ${e.message}`.slice(0, 800), e.status, wait ? Number(wait[1]) * 1000 : undefined);
     }
-    coolingUntil.set(model, Date.now() + COOL_MS);
+    throw new ProviderError(`${model}: ${e instanceof Error ? `${e.name} ${e.message}` : String(e)}`);
   }
-  throw last;
 }
 
 const declarations: FunctionDeclaration[] = TOOLS.map((t) => ({
@@ -90,11 +47,13 @@ const declarations: FunctionDeclaration[] = TOOLS.map((t) => ({
   parametersJsonSchema: t.parameters,
 }));
 
-/** Answers with Gemini. Throws on API errors and on blocked or empty replies. */
+/** Answers with one Gemini model. Throws ProviderError on API errors and on blocked or empty replies. */
 export async function runGemini(
+  model: string,
   turns: ChatTurn[],
   images: ChatImage[],
   ctx: ToolContext,
+  deadline: number,
 ): Promise<{ reply: string; model: string }> {
   const ai = gemini();
   const contents: Content[] = turns.map((t, i) => ({
@@ -104,8 +63,6 @@ export async function runGemini(
         ? [...images.map((im) => ({ inlineData: { mimeType: im.mimeType, data: im.data } })), { text: t.content }]
         : [{ text: t.content }],
   }));
-  const pinned: { model: string | null } = { model: null };
-  const deadline = Date.now() + TURN_BUDGET_MS;
 
   for (let round = 0; round <= MAX_ROUNDS; round++) {
     const res = await generate(
@@ -118,14 +75,13 @@ export async function runGemini(
           ...(round < MAX_ROUNDS && { tools: [{ functionDeclarations: declarations }] }),
         },
       },
-      pinned,
+      model,
       deadline,
     );
-    const model = pinned.model!;
     const content = res.candidates?.[0]?.content;
     if (!content?.parts?.length) {
       const why = res.promptFeedback?.blockReason ?? res.candidates?.[0]?.finishReason ?? "no content";
-      throw new Error(`Gemini (${model}) returned no answer: ${why}`);
+      throw new ProviderError(`${model} returned no answer: ${why}`, why === "SAFETY" || why === "PROHIBITED_CONTENT" ? 400 : undefined);
     }
     contents.push(content); // as returned: keeps thought signatures for the next request
 
@@ -133,7 +89,7 @@ export async function runGemini(
     if (!calls.length) {
       const reply = res.text?.trim();
       if (!reply) {
-        throw new Error(`Gemini (${model}) returned an empty reply: ${res.candidates?.[0]?.finishReason ?? "unknown"}`);
+        throw new ProviderError(`${model} returned an empty reply: ${res.candidates?.[0]?.finishReason ?? "unknown"}`);
       }
       return { reply, model };
     }
@@ -144,7 +100,7 @@ export async function runGemini(
     );
     contents.push({ role: "user", parts: results });
   }
-  throw new Error(`Gemini did not finish within ${MAX_ROUNDS} tool rounds`);
+  throw new ProviderError(`${model} did not finish within ${MAX_ROUNDS} tool rounds`);
 }
 
 const toResponse = (r: Awaited<ReturnType<typeof runTool>>): Record<string, unknown> =>
