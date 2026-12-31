@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PROTECT, PRESETS, SOL_GAS_RESERVE, SOL_MINT, USDC_MINT, allocate, dangers, entries, exitPlan, isExit, paperHoldings, rebalancePlan, type Holding } from "./model.ts";
+import { DEFAULT_PROTECT, PRESETS, SOL_GAS_RESERVE, SOL_MINT, USDC_MINT, allocate, dangers, entries, exitPlan, isExit, paperCash, paperHoldings, rebalancePlan, viewFor, type Holding } from "./model.ts";
 
 const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
 const JUP = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
@@ -83,4 +83,24 @@ test("exits use exact raw units when the balance is known", () => {
   assert.equal(half.legs.find((l) => l.symbol === "BONK")!.amountRaw, "5000000000000");
   assert.equal(half.legs.find((l) => l.symbol === "SOL")!.amountRaw, "5000000000");
   assert.equal(exitPlan(withRaw, 100).legs[0]!.amountRaw, "9980000000", "all SOL but the 0.02 gas reserve");
+});
+
+
+test("the paper account pays for buys and banks sells in stables", () => {
+  const usdc = { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" };
+  const jup = { mint: "JUP" };
+  const j = [
+    { mode: "paper", status: "filled", input: usdc, output: jup, inAmount: 100, outAmount: 250 },
+    { mode: "paper", status: "filled", input: jup, output: usdc, inAmount: 100, outAmount: 48 },
+    { mode: "paper", status: "failed", input: usdc, output: jup, inAmount: 500, outAmount: 0 },
+    { mode: "live", status: "filled", input: usdc, output: jup, inAmount: 40, outAmount: 99 },
+  ];
+  assert.deepEqual(paperCash(j, 1000), { start: 1000, cash: 948, trades: 2 });
+});
+
+test("the portfolio shows paper on Devnet and the wallet on Mainnet unless chosen", () => {
+  assert.equal(viewFor("auto", "devnet", true), "paper");
+  assert.equal(viewFor("auto", "mainnet", true), "wallet");
+  assert.equal(viewFor("wallet", "devnet", true), "wallet");
+  assert.equal(viewFor("wallet", "mainnet", false), "paper");
 });

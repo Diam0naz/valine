@@ -22,10 +22,13 @@ import {
 } from "@valine/risk";
 import { fillsOf, mintsBoughtSince, todayPnl } from "@/lib/journal";
 import type { JournalDigest, JournalEntry, TradeContext } from "@/lib/order-types";
+import { tradesArePaper, type Cluster } from "@/lib/network";
+import { useNetwork } from "@/lib/network-store";
 
 /**
  * Client-side trading state: risk settings, paper/live mode, the local trade journal
- * and the connected wallet's mainnet value. Saved in localStorage for now.
+ * and the connected wallet's value on the chosen network. Saved in localStorage for now.
+ * On Devnet every order is paper, whatever the go-live step: live swaps run on Mainnet only.
  */
 
 type Mode = "paper" | "live";
@@ -49,7 +52,7 @@ interface Settings {
   drawdown: Record<Mode, DrawdownMark>;
 }
 
-/** What the app reads: the stored settings plus paper, which is simply step 0. */
+/** What the app reads: the stored settings plus paper (step 0, or any step while on Devnet). */
 type SettingsView = Settings & { paper: boolean };
 
 const SETTINGS_KEY = "valine.settings.v1";
@@ -100,6 +103,8 @@ interface Trading {
   today: DayPnl;
   walletUsd: number | null;
   refreshWallet: () => void;
+  /** The network the wallet and balances are on. */
+  cluster: Cluster;
   /** What chat and order requests send to the server. */
   tradeContext: () => TradeContext;
 }
@@ -123,6 +128,7 @@ function load<T>(key: string, fallback: T): T {
 
 export function TradingProvider({ children }: { children: ReactNode }) {
   const { publicKey } = useWallet();
+  const cluster = useNetwork((s) => s.cluster);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -157,18 +163,19 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
-    cachedJson<{ usd?: number }>(`/api/wallet?address=${address}`, { source: "Wallet" })
+    cachedJson<{ usd?: number }>(`/api/wallet?address=${address}&cluster=${cluster}`, { source: "Wallet" })
       .then((r) => !cancelled && setWalletUsd(typeof r.data.usd === "number" ? r.data.usd : null))
       .catch(() => !cancelled && setWalletUsd(null));
     return () => {
       cancelled = true;
     };
-  }, [address, walletTick]);
+  }, [address, walletTick, cluster]);
 
   // Mirrors the journal synchronously, so back-to-back confirms each see the earlier fill.
   const journalRef = useRef<JournalEntry[]>([]);
   journalRef.current = journal;
-  const mode: Mode = settings.step === 0 ? "paper" : "live";
+  const paper = tradesArePaper(settings.step, cluster);
+  const mode: Mode = paper ? "paper" : "live";
   const ddMark = settings.drawdown[mode];
 
   // Prices for what was bought today and since the drawdown count began: the open part of today's
@@ -236,10 +243,10 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const setKillSwitch = useCallback((killSwitch: boolean) => setSettings((s) => ({ ...s, killSwitch })), []);
   const resumeDrawdown = useCallback(
     () => setSettings((s) => {
-      const m: Mode = s.step === 0 ? "paper" : "live";
+      const m: Mode = tradesArePaper(s.step, cluster) ? "paper" : "live";
       return { ...s, drawdown: { ...s.drawdown, [m]: { since: Date.now(), peak: "0" } } };
     }),
-    [],
+    [cluster],
   );
   const addEntry = useCallback((e: JournalEntry) => {
     journalRef.current = [e, ...journalRef.current].slice(0, 500);
@@ -272,7 +279,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const refreshWallet = useCallback(() => setWalletTick((t) => t + 1), []);
 
   const tradeContext = useCallback((): TradeContext => {
-    const m: Mode = settings.step === 0 ? "paper" : "live";
+    const m: Mode = tradesArePaper(settings.step, cluster) ? "paper" : "live";
     const dm = settings.drawdown[m];
     const im = Object.fromEntries(Object.entries(marksRef.current).filter(([, p]) => p > 0).map(([k, p]) => [k, priceOf(p)]));
     return {
@@ -284,13 +291,13 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       lossTodayMicros: todayPnl(journalRef.current, m, marksRef.current, Date.now()).loss.toString(),
       walletUsd,
       taker: address,
-      paper: settings.step === 0,
+      paper: tradesArePaper(settings.step, cluster),
       mevGuard: settings.mevGuard,
     };
-  }, [settings, walletUsd, address]);
+  }, [settings, walletUsd, address, cluster]);
 
   const value: Trading = {
-    settings: { ...settings, paper: settings.step === 0 },
+    settings: { ...settings, paper },
     setRisk,
     resetRisk,
     setStep,
@@ -308,6 +315,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     today,
     walletUsd,
     refreshWallet,
+    cluster,
     tradeContext,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

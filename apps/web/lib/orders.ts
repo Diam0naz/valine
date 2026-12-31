@@ -45,7 +45,8 @@ export function parseTradeContext(input: unknown): TradeContext {
     lossTodayMicros: loss,
     walletUsd: Number.isFinite(wallet) && wallet >= 0 ? wallet : null,
     taker: typeof src.taker === "string" && ADDRESS_RE.test(src.taker) ? src.taker : null,
-    paper: step === 0,
+    // Paper when the step says so, and whenever the browser asks for paper (Devnet, where live swaps can't run).
+    paper: step === 0 || src.paper === true,
     mevGuard: src.mevGuard !== false,
   };
 }

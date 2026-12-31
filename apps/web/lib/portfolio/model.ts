@@ -341,3 +341,29 @@ export function paperHoldings(
     .filter(([, v]) => v.amount > 1e-9 && (v.raw === null || v.raw > 0n))
     .map(([mint, v]) => ({ mint, symbol: v.symbol, amount: v.amount, ...(v.raw !== null && v.decimals !== undefined && { raw: v.raw.toString(), decimals: v.decimals }) }));
 }
+
+/** The paper account's cash: the starting balance plus USD received from paper sells into stables, minus USD paid on paper buys. */
+export function paperCash(
+  journal: { mode: string; status: string; input: { mint: string }; output: { mint: string }; inAmount: number; outAmount: number }[],
+  start: number,
+): { start: number; cash: number; trades: number } {
+  let cash = start;
+  let trades = 0;
+  for (const e of journal) {
+    if (e.mode !== "paper" || e.status !== "filled") continue;
+    trades++;
+    if (STABLE_MINTS.has(e.input.mint)) cash -= e.inAmount;
+    if (STABLE_MINTS.has(e.output.mint)) cash += e.outAmount;
+  }
+  return { start, cash, trades };
+}
+
+/** Which holdings the Portfolio shows: the paper account, or the wallet on the chosen network. */
+export type PortfolioView = "paper" | "wallet";
+
+/** With no choice made, practice (Devnet) shows the paper account, Mainnet the wallet; no wallet means paper. */
+export function viewFor(choice: PortfolioView | "auto", cluster: "devnet" | "mainnet", hasWallet: boolean): PortfolioView {
+  if (!hasWallet) return "paper";
+  if (choice !== "auto") return choice;
+  return cluster === "mainnet" ? "wallet" : "paper";
+}

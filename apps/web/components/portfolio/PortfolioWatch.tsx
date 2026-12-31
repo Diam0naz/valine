@@ -4,7 +4,8 @@ import { cachedJson } from "@/lib/offline/fetch";
 import { useEffect, useRef } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { usePulse, type PulseEvent } from "@/lib/pulse/store";
-import { SOL_MINT, dangers, entries, exitPlan, paperHoldings, type Holding } from "@/lib/portfolio/model";
+import { SOL_MINT, STABLE_MINTS, dangers, entries, exitPlan, paperHoldings, viewFor, type Holding } from "@/lib/portfolio/model";
+import { useNetwork } from "@/lib/network-store";
 import { usePortfolio } from "@/lib/portfolio/store";
 import { useTerminal } from "@/lib/terminal/store";
 import { useTrading } from "../trading";
@@ -37,47 +38,55 @@ async function prices(mints: string[]): Promise<Record<string, number>> {
 export function PortfolioWatch() {
   const { publicKey } = useWallet();
   const { journal, settings } = useTrading();
+  const cluster = useNetwork((s) => s.cluster);
+  const view = usePortfolio((s) => s.view);
   const address = publicKey?.toBase58() ?? null;
-  const ctx = useRef({ address, journal, paper: settings.paper });
-  ctx.current = { address, journal, paper: settings.paper };
-  const lastWallet = useRef<{ at: number; address: string; holdings: Holding[] } | null>(null);
+  const ctx = useRef({ address, journal, paper: settings.paper, cluster, view });
+  ctx.current = { address, journal, paper: settings.paper, cluster, view };
+  const lastWallet = useRef<{ at: number; address: string; cluster: string; holdings: Holding[]; unpriced: Holding[] } | null>(null);
   const tickRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let live = true;
     const tick = async () => {
       staleTick = false;
-      const { address: addr, journal: j, paper } = ctx.current;
+      const { address: addr, journal: j, paper, cluster: net, view: choice } = ctx.current;
       const store = usePortfolio.getState();
       const now = Date.now();
       try {
+        // The paper account is priced every tick, whichever view is shown, for its card.
+        const pos = paperHoldings(j);
+        const pp = await prices(pos.map((x) => x.mint));
+        const paperPriced = pos.filter((x) => pp[x.mint]).map((x) => ({ ...x, usd: x.amount * pp[x.mint]! })).sort((a, b) => b.usd - a.usd);
+        if (live) store.setPaperPositions(paperPriced.filter((h) => !STABLE_MINTS.has(h.mint)).reduce((sum, h) => sum + h.usd, 0));
         let holdings: Holding[];
+        let unpriced: Holding[] = [];
         let source: "wallet" | "paper";
-        if (addr) {
+        if (addr && viewFor(choice, net, true) === "wallet") {
           source = "wallet";
           const cached = lastWallet.current;
-          if (cached && cached.address === addr && now - cached.at < WALLET_EVERY_MS) {
-            // Between wallet reads, reprice the same amounts.
-            const p = await prices(cached.holdings.map((h) => h.mint));
+          if (cached && cached.address === addr && cached.cluster === net && now - cached.at < WALLET_EVERY_MS) {
+            // Between wallet reads, reprice the same amounts (Devnet test tokens keep the value they had).
+            const p = net === "mainnet" ? await prices(cached.holdings.map((h) => h.mint)) : await prices([SOL_MINT]);
             holdings = cached.holdings.map((h) => ({ ...h, usd: p[h.mint] ? h.amount * p[h.mint]! : h.usd }));
+            unpriced = cached.unpriced;
           } else {
-            const r = await cachedJson<{ holdings?: Holding[] }>(`/api/wallet?address=${addr}`, { source: "Wallet" });
+            const r = await cachedJson<{ holdings?: Holding[] }>(`/api/wallet?address=${addr}&cluster=${net}`, { source: "Wallet" });
             if (!r.data.holdings) throw new Error("No holdings in the wallet response");
-            holdings = r.data.holdings;
+            holdings = r.data.holdings.filter((h) => h.usd > 0);
+            unpriced = r.data.holdings.filter((h) => !(h.usd > 0));
             if (r.stale) staleTick = true;
-            else lastWallet.current = { at: now, address: addr, holdings };
+            else lastWallet.current = { at: now, address: addr, cluster: net, holdings, unpriced };
           }
         } else {
           source = "paper";
-          const pos = paperHoldings(j);
-          const p = await prices(pos.map((x) => x.mint));
-          holdings = pos.filter((x) => p[x.mint]).map((x) => ({ ...x, usd: x.amount * p[x.mint]! })).sort((a, b) => b.usd - a.usd);
+          holdings = paperPriced;
         }
         const solPrice = (await prices([SOL_MINT]))[SOL_MINT] ?? null;
         if (!live) return;
         const total = holdings.reduce((s, h) => s + h.usd, 0);
         const ent = entries(j, source === "wallet" && !paper ? "live" : "paper");
-        store.setSnapshot({ at: now, source, holdings, total, entries: ent });
+        store.setSnapshot({ at: now, source, cluster: net, holdings, unpriced, total, entries: ent });
         // Saved numbers can show what you hold, but they don't count as history and can't raise an
         // alarm: a crash or drawdown is only judged on fresh prices.
         if (staleTick) {
@@ -117,10 +126,11 @@ export function PortfolioWatch() {
             text: d.text,
           })),
         );
-        // Pre-build the exit: the worst danger decides what it covers.
+        // Pre-build the exit: the worst danger decides what it covers. Not for Devnet wallet
+        // holdings: test tokens can't be swapped, and a paper fill of them would muddle the paper account.
         const worst = fresh.find((d) => d.severity === "alert") ?? fresh[0]!;
         const plan = exitPlan(holdings, s.protect.exitSharePct, { only: worst.mints });
-        if (plan.legs.length) {
+        if (plan.legs.length && !(source === "wallet" && net === "devnet")) {
           s.setPending({ ...plan, why: worst.text, at: now });
           if (worst.severity === "alert") {
             const t = useTerminal.getState();
@@ -148,7 +158,7 @@ export function PortfolioWatch() {
   useEffect(() => {
     lastWallet.current = null;
     tickRef.current();
-  }, [address, settings.paper, journal.length]);
+  }, [address, settings.paper, journal.length, cluster, view]);
 
   return null;
 }

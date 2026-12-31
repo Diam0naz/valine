@@ -18,14 +18,16 @@ import { useYieldBook } from "@/lib/yield/store";
 import { useTrading } from "../trading";
 import { ask } from "../Chat";
 import { BatchCard } from "./BatchCard";
+import { AccountBar } from "./AccountBar";
 
 const usd = (x: number) => `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString("en-US", { maximumFractionDigits: Math.abs(x) >= 100 ? 0 : 2 })}`;
 const EXIT_SHARES = [25, 50, 100];
 
 /**
- * The portfolio: what you hold by bucket against your targets, one-tap moves to USDC, a rebalance
- * plan, and Pulse's protection (drawdown, crash, big-loss alerts that pre-build the exit). Every plan
- * is a batch you review and sign; nothing sells on its own.
+ * The portfolio: the network (Devnet or Mainnet) and both accounts up top, then what the chosen
+ * account holds by bucket against your targets, one-tap moves to USDC, a rebalance plan, and Pulse's
+ * protection (drawdown, crash, big-loss alerts that pre-build the exit). Every plan is a batch you
+ * review and sign; nothing sells on its own. Devnet test tokens can be watched but not moved.
  */
 export function PortfolioPanel() {
   const snap = usePortfolio((s) => s.snapshot);
@@ -45,7 +47,15 @@ export function PortfolioPanel() {
   const { book } = useYieldBook();
   const stockMints = useMemo(() => new Set(book?.assets.map((a) => a.mint) ?? []), [book]);
 
-  if (!snap) return <p className="empty">Reading your portfolio…</p>;
+  if (!snap)
+    return (
+      <div className="portfolio">
+        <AccountBar />
+        <p className="empty">Reading your portfolio…</p>
+      </div>
+    );
+  // Devnet test tokens have no market: they can be watched, but exits and rebalances can't swap them.
+  const frozen = snap.source === "wallet" && snap.cluster === "devnet";
   const alloc = allocate(snap.holdings, stockMints);
   const day = value.filter((v) => snap.at - v.at <= 24 * 3_600_000);
   const peak = Math.max(snap.total, ...day.map((v) => v.usd));
@@ -56,9 +66,10 @@ export function PortfolioPanel() {
 
   return (
     <div className="portfolio">
+      <AccountBar />
       <div className="pf-head">
         <div>
-          <span className="label">{snap.source === "wallet" ? "Wallet" : "Paper positions"}</span>
+          <span className="label">{snap.source === "wallet" ? `Wallet on ${snap.cluster === "devnet" ? "Devnet" : "Mainnet"}` : "Paper positions"}</span>
           <div className="pf-total num">{usd(snap.total)}</div>
           <span className="muted num">
             {change !== null && <span className={change >= 0 ? "up" : "down"}>{change >= 0 ? "+" : ""}{change.toFixed(2)}% 24h</span>}
@@ -74,7 +85,8 @@ export function PortfolioPanel() {
                 key={p}
                 type="button"
                 className={`save-btn${p === 100 ? " all" : ""}`}
-                disabled={alloc.total - alloc.byBucket.stable.usd < 1}
+                disabled={frozen || alloc.total - alloc.byBucket.stable.usd < 1}
+                title={frozen ? "Devnet test tokens can't be swapped" : undefined}
                 onClick={() => setPending({ ...exitPlan(snap.holdings, p), why: `You asked to move ${p}% of every position to USDC.`, at: Date.now() })}
               >
                 {p}%
@@ -84,8 +96,9 @@ export function PortfolioPanel() {
         </div>
       </div>
       {snap.source === "paper" && (
-        <p className="muted pf-note">No wallet connected: these are your paper positions, built from paper fills. Connect a wallet to protect real holdings.</p>
+        <p className="muted pf-note">Your paper positions, built from paper fills. Exits and rebalances here record paper fills too.</p>
       )}
+      {frozen && <p className="muted pf-note">Devnet holdings are test tokens: Pulse watches them for practice, but exits and rebalances are off here.</p>}
 
       {dangers.length > 0 && (
         <ul className="pf-dangers">
@@ -119,7 +132,7 @@ export function PortfolioPanel() {
           <button
             type="button"
             className="tool-button"
-            disabled={Math.abs(sum - 100) > 0.5}
+            disabled={frozen || Math.abs(sum - 100) > 0.5}
             onClick={() => {
               const p = rebalancePlan(snap.holdings, targets, { stockMints });
               setPending({ ...p, why: `Back to your ${preset} targets.`, at: Date.now() });
@@ -187,7 +200,7 @@ export function PortfolioPanel() {
                       type="button"
                       className="link"
                       onClick={() => setPending({ ...exitPlan(snap.holdings, 100, { only: [h.mint] }), why: `Move all of ${h.symbol} to USDC.`, at: Date.now() })}
-                      disabled={bucketOf(h) === "stable"}
+                      disabled={frozen || bucketOf(h) === "stable"}
                     >
                       Exit
                     </button>{" "}
@@ -207,7 +220,13 @@ export function PortfolioPanel() {
             })}
           </tbody>
         </table>
-        {snap.holdings.length === 0 && <p className="empty">No priced holdings.</p>}
+        {snap.holdings.length === 0 && <p className="empty">{snap.source === "paper" ? "No paper positions yet. Confirm a paper trade from the chat or a watch." : "No priced holdings."}</p>}
+        {!!snap.unpriced?.length && (
+          <p className="muted pf-note">
+            Also in this wallet, with no price: {snap.unpriced.slice(0, 8).map((h) => `${h.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${h.symbol}`).join(", ")}
+            {snap.unpriced.length > 8 ? ` and ${snap.unpriced.length - 8} more` : ""}.
+          </p>
+        )}
       </section>
       <button type="button" className="tool-button pf-ask" onClick={() => ask("Review my portfolio: concentration, what's most at risk if the market drops 20%, and whether I should rebalance.")}>
         Ask for a portfolio review

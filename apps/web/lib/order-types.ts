@@ -117,6 +117,8 @@ export interface JournalEntry {
   coach?: CoachRecord;
   /** The trader's review: call 5. */
   review?: TradeReview;
+  /** A paper fill signed on Devnet as a trial of the wallet step: the memo transaction's signature. */
+  trialSig?: string;
 }
 
 /** The order a watch prepares when it fires. Sized and quoted only then, with the risk check. */

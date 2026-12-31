@@ -1,13 +1,15 @@
 "use client";
 
 import { useMemo, type ReactNode } from "react";
-import { clusterApiUrl } from "@solana/web3.js";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import "@solana/wallet-adapter-react-ui/styles.css";
+import { rpcUrl, useNetwork } from "@/lib/network-store";
 
 export function WalletProviders({ children }: { children: ReactNode }) {
-  const endpoint = process.env.NEXT_PUBLIC_SOLANA_RPC_URL || clusterApiUrl("devnet");
+  // The wallet's connection follows the network switch (Devnet by default).
+  const cluster = useNetwork((s) => s.cluster);
+  const endpoint = rpcUrl(cluster);
   // Empty list: Phantom, Solflare, Backpack, etc. register themselves through Wallet Standard.
   const wallets = useMemo(() => [], []);
 
