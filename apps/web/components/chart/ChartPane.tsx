@@ -29,6 +29,7 @@ import { computeStudy, isOscillator, type Study } from "@/lib/chart/analysis";
 import type { Candle } from "@/lib/chart/types";
 import { DrawingLayer } from "./drawing/DrawingLayer";
 import { MoodBadge } from "./MoodBadge";
+import { findAnchor, pctFromAnchor, scaled, stickyRange, type Anchor, type PriceRange } from "@/lib/chart/steady";
 import { SCALE_ON, SCROLL_ON, clampRange, isInteractive, moved, panRange, setInteractive, wheelPixels, zoomRange } from "@/lib/chart/viewport";
 
 const BACKFILL_TRIGGER_BARS = 60;
@@ -70,7 +71,7 @@ export interface TradeMarker {
   kind?: "trade" | "rule";
 }
 
-/** Another token drawn over this one; both are shown as % change from the left edge of the view. */
+/** Another token drawn over this one, scaled to meet it at a fixed bar (lib/chart/steady): its label reads % change from there. */
 export interface CompareOverlay {
   feed: CandleFeed;
   label: string;
@@ -122,6 +123,10 @@ export function ChartPane({
   onPick?: (time: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  /** the main series' last autoscale range, for the sticky axis; null refits */
+  const axisRef = useRef<PriceRange | null>(null);
+  const compareTextRef = useRef<HTMLSpanElement | null>(null);
+  const rebaseRef = useRef<(() => void) | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const countdownRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -338,9 +343,10 @@ export function ChartPane({
     if (!series) return;
     const t = readChartTheme();
     const parsed = JSON.parse(linesKey) as ChartLine[];
-    // Stretch the price scale to include levels near the price, so drawn levels stay on screen.
+    // Stretch the price scale to include levels near the price, so drawn levels stay on screen, and
+    // hold the axis still unless the bars would leave it (lib/chart/steady stickyRange).
     series.applyOptions({
-      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+      autoscaleInfoProvider: (original: () => { priceRange: PriceRange } | null) => {
         const res = original();
         const last = feed.candles[feed.candles.length - 1]?.close;
         if (!res || !last) return res;
@@ -349,6 +355,8 @@ export function ChartPane({
           res.priceRange.minValue = Math.min(res.priceRange.minValue, l.price);
           res.priceRange.maxValue = Math.max(res.priceRange.maxValue, l.price);
         }
+        res.priceRange = stickyRange(axisRef.current, res.priceRange);
+        axisRef.current = res.priceRange;
         return res;
       },
     });
@@ -491,23 +499,31 @@ export function ChartPane({
     };
   }, [markersKey, feed]);
 
-  /* ----- price axis: linear, log, or % while comparing ------------------- */
+  /* ----- price axis: linear or log, in this token's price ---------------- */
 
-  const hasCompare = !!compare;
+  // The library's percentage mode re-based both lines to the first bar on screen at every scroll,
+  // which made comparing jump around: the axis stays in price and the other token is scaled instead.
   useEffect(() => {
     if (!ready) return;
-    ready.chart.priceScale("right").applyOptions({
-      mode: hasCompare ? PriceScaleMode.Percentage : scale === "log" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
-    });
-  }, [ready, scale, hasCompare]);
+    axisRef.current = null;
+    ready.chart.priceScale("right").applyOptions({ mode: scale === "log" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal });
+  }, [ready, scale]);
+  // A new token, timeframe or comparison refits the axis once.
+  useEffect(() => {
+    axisRef.current = null;
+  }, [feed, compare?.feed]);
 
-  /* ----- compare overlay: another token's closes on the same % axis ------ */
+  /* ----- compare overlay: another token, meeting this one at a fixed bar ---- */
 
   const compareFeed = compare?.feed ?? null;
   const compareLabel = compare?.label ?? "";
   useEffect(() => {
     if (!ready || !compareFeed) return;
     const { chart } = ready;
+    let anchor: Anchor | null = null;
+    /** where the comparison starts: the left edge of the view when it was turned on, then fixed */
+    let from: number | null = null;
+    let axis: PriceRange | null = null;
     const line = chart.addLineSeries({
       priceScaleId: "right",
       color: COMPARE_COLOR,
@@ -516,19 +532,63 @@ export function ChartPane({
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: compareLabel,
+      // its label reads % change from the anchor; the axis stays in this token's price
+      priceFormat: { type: "custom", minMove: 1e-9, formatter: (p: number) => (anchor ? fmtPercent(pctFromAnchor(p, anchor)) : fmtPrice(p)) },
+      autoscaleInfoProvider: (original: () => { priceRange: PriceRange } | null) => {
+        const res = original();
+        if (!res) return res;
+        res.priceRange = stickyRange(axis, res.priceRange);
+        axis = res.priceRange;
+        return res;
+      },
     });
-    const all = () => line.setData(compareFeed.candles.map((c) => ({ time: ts(c.time), value: c.close })));
+    const leftEdge = () => {
+      const r = chart.timeScale().getVisibleRange();
+      if (typeof r?.from === "number") return r.from;
+      return feed.candles[Math.max(0, feed.candles.length - 150)]?.time ?? null;
+    };
+    const text = () => {
+      const el = compareTextRef.current;
+      if (!el) return;
+      const mine = feed.candles[feed.candles.length - 1]?.close;
+      const theirs = compareFeed.candles[compareFeed.candles.length - 1]?.close;
+      if (!anchor || mine === undefined || theirs === undefined) {
+        el.textContent = `vs ${compareLabel}: no shared bars yet`;
+        return;
+      }
+      const when = new Date(anchor.time * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      el.textContent = `since ${when}: ${symbol} ${fmtPercent(pctFromAnchor(mine, anchor))} · ${compareLabel} ${fmtPercent(pctFromAnchor(scaled(theirs, anchor), anchor))}`;
+    };
+    const all = () => {
+      if (from === null) from = leftEdge();
+      anchor = from === null ? null : (findAnchor(feed.candles, compareFeed.candles, from) ?? findAnchor(feed.candles, compareFeed.candles, -Infinity));
+      const a = anchor;
+      line.setData(a ? compareFeed.candles.map((c) => ({ time: ts(c.time), value: scaled(c.close, a) })) : []);
+      line.setMarkers(a ? [{ time: ts(a.time), position: "inBar", shape: "circle", color: COMPARE_COLOR, size: 0.6 }] : []);
+      axis = null;
+      text();
+    };
+    rebaseRef.current = () => {
+      from = leftEdge();
+      axisRef.current = null;
+      all();
+    };
     all();
-    const off = compareFeed.subscribe((ev) => {
+    const offOther = compareFeed.subscribe((ev) => {
       if (ev === "history") return all();
       const c = compareFeed.candles[compareFeed.candles.length - 1];
-      if (c) line.update({ time: ts(c.time), value: c.close });
+      if (c && anchor) line.update({ time: ts(c.time), value: scaled(c.close, anchor) });
+      text();
     });
+    const offMine = feed.subscribe((ev) => (ev === "history" ? all() : text()));
     return () => {
-      off();
+      offOther();
+      offMine();
+      rebaseRef.current = null;
       if (chartRef.current === chart) chart.removeSeries(line);
     };
-  }, [ready, compareFeed, compareLabel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, compareFeed, compareLabel, feed]);
 
   /* ----- picking a bar: where a replay starts ---------------------------- */
 
@@ -651,8 +711,11 @@ export function ChartPane({
         <span className="chart-symbol">{label ?? symbol}</span>
         <MoodBadge feed={feed} />
         {compare && (
-          <span className="chart-compare" style={{ color: COMPARE_COLOR }} title="Both lines are % change from the left edge of the view">
-            vs {compare.label} · %
+          <span className="chart-compare" style={{ color: COMPARE_COLOR }} title={`${compare.label} is scaled to meet ${symbol} at the dot, so both lines show % change from the same bar.`}>
+            <span ref={compareTextRef}>vs {compare.label}</span>{" "}
+            <button type="button" className="link" onClick={() => rebaseRef.current?.()} title="Start the comparison from the left edge of the view">
+              restart here
+            </button>
           </span>
         )}
         <LegendCell label="O" cell="o" />
