@@ -177,9 +177,11 @@ export function Chat() {
           lab: labDigest(),
         }),
       });
-      const data = (await res.json()) as {
+      // A timeout page from the host isn't JSON: treat it like any other failed answer.
+      const data = (await res.json().catch(() => ({}))) as {
         reply?: string;
         model?: string;
+        free?: boolean;
         focus?: string;
         orders?: OrderDraft[];
         watches?: Watch[];
@@ -190,7 +192,14 @@ export function Chat() {
         pictures?: ChatPicture[];
         error?: string;
       };
-      if (!res.ok || !data.reply) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (!res.ok || !data.reply) {
+        throw new Error(
+          data.error ??
+            (res.status === 504
+              ? "The assistant took too long to answer. Your message is still in the box, so try again."
+              : "The assistant couldn't answer just now. Your message is still in the box, so try again in a moment."),
+        );
+      }
       // Chat backtests count toward the luck check and go in the strategy log, like the Lab's own.
       for (const run of data.labRuns ?? []) {
         useLab.getState().addTrials(run.trialKeys);
@@ -214,7 +223,7 @@ export function Chat() {
         {
           role: "assistant",
           content: data.reply,
-          model: data.model,
+          model: data.model && data.free === false ? `${data.model} · paid` : data.model,
           orders: data.orders,
           watches: data.watches,
           plans: data.plans,
