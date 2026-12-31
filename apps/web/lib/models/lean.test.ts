@@ -54,3 +54,8 @@ test("a slim request keeps the recent turns, shortens old ones and starts with t
   assert.equal(t[t.length - 1]!.content, turns[12]!.content);
   assert.ok(t.slice(0, -1).every((x) => x.content.length <= 1_201));
 });
+
+test("asking to set up a rule offers the save and test tools", () => {
+  const t = pickTools("set this up as a rule in my lab");
+  assert.ok(t.includes("save_lab_rule") && t.includes("run_backtest"));
+});

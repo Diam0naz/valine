@@ -12,6 +12,7 @@ import { snapshotActive, snapshotPane } from "@/lib/chart/snapshot";
 import type { ChatPicture, CurvePoint } from "@/lib/chat-pictures";
 import type { LabRunRecord } from "@/lib/lab/log";
 import { useLab } from "@/lib/lab/store";
+import { describeCustom, parseCustom, type CustomSpec } from "@/lib/lab/rules";
 import type { OverlayRequest } from "@/lib/yield/model";
 import { AttachModal, MAX_ATTACHMENTS, toAttachment, type ChatAttachment } from "./AttachModal";
 import { ChatInput } from "./ChatInput";
@@ -32,6 +33,8 @@ type Turn = {
   watches?: Watch[];
   plans?: Plan[];
   overlays?: OverlayRequest[];
+  /** the user's own rules this reply saved to the Lab */
+  rules?: CustomSpec[];
   /** pictures under a reply: chart snapshots taken here, and backtest curves */
   pictures?: Shown[];
 };
@@ -189,6 +192,7 @@ export function Chat() {
         plans?: Plan[];
         overlays?: OverlayRequest[];
         labRuns?: LabRunRecord[];
+        labRules?: unknown[];
         pictures?: ChatPicture[];
         error?: string;
       };
@@ -204,6 +208,14 @@ export function Chat() {
       for (const run of data.labRuns ?? []) {
         useLab.getState().addTrials(run.trialKeys);
         if (run.log) useLab.getState().logIdea(run.log);
+      }
+      // Rules the chat built from the user's words or picture go in the Lab's My rules, checked again here.
+      const rules: CustomSpec[] = [];
+      for (const raw of data.labRules ?? []) {
+        const c = parseCustom(raw);
+        if ("error" in c) continue;
+        useLab.getState().saveCustom(c);
+        rules.push(c);
       }
       // Chart changes go on screen first, so a picture of the chart shows what the reply drew.
       const term = useTerminal.getState();
@@ -228,6 +240,7 @@ export function Chat() {
           watches: data.watches,
           plans: data.plans,
           overlays: data.overlays,
+          ...(rules.length && { rules }),
           ...(pictures.length && { pictures }),
         },
       ]);
@@ -333,6 +346,22 @@ export function Chat() {
               <p key={w.id} className="watch-set">
                 Watching {w.symbol} {w.direction} ${w.level}
                 {w.order ? `, ${w.order.side} order ready when it fires` : ""}. See Watchers.
+              </p>
+            ))}
+            {t.rules?.map((r) => (
+              <p key={r.name} className="watch-set">
+                Saved to your Lab: <strong>{r.name}</strong>. {describeCustom(r)}{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    const term = useTerminal.getState();
+                    term.setActivityTab("lab");
+                    term.setOpen("activity", true);
+                  }}
+                >
+                  Open Lab
+                </button>
               </p>
             ))}
             {t.plans?.map((p) => (

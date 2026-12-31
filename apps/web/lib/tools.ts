@@ -14,7 +14,8 @@ import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
 import { getFeed, type FeedToken } from "./feed";
 import type { ChatPicture } from "./chat-pictures";
 import type { LabDigest, LabRunRecord } from "./lab/log";
-import { readStrategyLogTool, runBacktestTool } from "./lab/chat-tools";
+import { readStrategyLogTool, runBacktestTool, saveLabRuleTool } from "./lab/chat-tools";
+import type { CustomSpec } from "./lab/rules";
 import { describePlan, parsePlan, SIGNAL_KINDS, type Plan } from "./pulse/plans";
 import { getYieldBook } from "./yield/kamino";
 import { getSocial } from "./social/sources";
@@ -163,6 +164,16 @@ Backtests (run_backtest, read_strategy_log):
   on its own; a rule only runs live if the user starts it in the Lab, and it prepares cards they confirm.
 - Read read_strategy_log before suggesting what to test next, and don't re-suggest an idea that already died there.
 
+Your own rules (save_lab_rule):
+- When the user describes a trading rule, or sends a picture of one (a strategy screenshot, notes, a checklist), and asks to set it
+  up or save it, build it from the blocks save_lab_rule lists and save it. Follow their spec exactly: their numbers, their order of
+  conditions, their name. Read every condition in a picture and say which ones you read.
+- If part of it can't be built from the blocks (volume, intraday timeframes, shorting, leverage, news, another token's price), say
+  which part and ask how they want it handled, or leave it out and say so plainly. Never swap in a different condition silently.
+  Report every change save_lab_rule returns.
+- After saving, say the rule back in one line, say it's in the Lab under My rules, and offer to test it (run_backtest with custom).
+  Saving never trades; running it live only prepares cards they confirm.
+
 Pictures (show_chart):
 - When a pattern, level or setup is easier to see than to read, draw it with update_chart, then call show_chart with a
   one-line caption, and refer to the picture in your reply. run_backtest shows its result curve by itself.
@@ -196,6 +207,8 @@ export interface ToolContext {
   lab: LabDigest;
   /** Backtests run this turn, for the browser to count and log. */
   labRuns: LabRunRecord[];
+  /** The user's own rules saved to the Lab this turn (save_lab_rule); the browser stores them. */
+  labRules: CustomSpec[];
   /** Pictures to show under the reply: chart snapshots and backtest curves (lib/chat-pictures). */
   pictures: ChatPicture[];
 }
@@ -1150,6 +1163,7 @@ export const TOOLS: ChatTool[] = [
   showChartTool,
   runBacktestTool,
   readStrategyLogTool,
+  saveLabRuleTool,
 ];
 
 /** Runs a tool by name. Never throws: failures come back as { error } for the model to read. */

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { lookaheadCheck, run, targetNow, type Bar } from "./engine.ts";
-import { PRESETS, buildRule, describeCustom, parseCustom, presetParams, sweepValues, type CustomSpec } from "./rules.ts";
+import { PRESETS, buildRule, customChanges, describeCustom, parseCustom, presetParams, sweepValues, type CustomSpec } from "./rules.ts";
 import { ema, macd, rsi, sma } from "./indicators.ts";
 
 const DAY = 86_400;
@@ -78,4 +78,22 @@ test("targetNow replays a rule to where it stands today", () => {
   const t = targetNow(bars, p.build(presetParams(p)));
   assert.ok(t !== null && [0, 1 / 3, 2 / 3, 1].some((x) => Math.abs(x - t) < 1e-9));
   assert.equal(targetNow(bars.slice(0, 10), p.build(presetParams(p))), null, "not enough history");
+});
+
+test("a rule built from the chat says what had to change to fit", () => {
+  const raw = {
+    name: "RSI dip",
+    entry: [{ type: "rsi_below", n: 14, level: 25 }, { type: "above_ma", n: 400, ma: "ema" }],
+    exit: [{ type: "rsi_above" }],
+    stopPct: 5,
+    sizePct: 150,
+  };
+  const c = parseCustom(raw);
+  assert.ok(!("error" in c));
+  if ("error" in c) return;
+  const notes = customChanges(raw, c);
+  assert.ok(notes.some((n) => n.includes("400 is outside 2-300")));
+  assert.ok(notes.some((n) => n.startsWith("RSI above: no period given")));
+  assert.ok(notes.some((n) => n.startsWith("Size 150")));
+  assert.equal(customChanges({ name: "x", entry: [{ type: "new_high", n: 20 }], maxDays: 10 }, parseCustom({ name: "x", entry: [{ type: "new_high", n: 20 }], maxDays: 10 }) as never).length, 0);
 });

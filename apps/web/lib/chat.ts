@@ -1,4 +1,5 @@
 import "server-only";
+import type { CustomSpec } from "./lab/rules";
 import Anthropic from "@anthropic-ai/sdk";
 import { runClaude } from "./claude";
 import { runGemini } from "./gemini";
@@ -36,6 +37,7 @@ export type ChatResult = {
   overlays: OverlayRequest[];
   /** Backtests run this turn, for the browser to count and log. */
   labRuns: LabRunRecord[];
+  labRules: CustomSpec[];
   /** Pictures to show under the reply. */
   pictures: ChatPicture[];
 };
@@ -139,7 +141,7 @@ export async function chat(
     if (c.resting && c.record.lastFailure && SKIP_WHILE_RESTING.has(c.record.lastFailure)) continue;
     tries++;
     // A fresh context per try: nothing from a failed try leaks into the next answer.
-    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], pictures: [] };
+    const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], labRules: [], pictures: [] };
     const t0 = Date.now();
     try {
       const r = await runOne(c, turns, images, ctx, deadline);
@@ -158,6 +160,7 @@ export async function chat(
         plans: ctx.plans,
         overlays: ctx.overlays,
         labRuns: ctx.labRuns,
+        labRules: ctx.labRules,
         pictures: ctx.pictures.slice(0, MAX_PICTURES),
       };
     } catch (err) {

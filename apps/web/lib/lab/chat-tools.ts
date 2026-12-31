@@ -7,7 +7,7 @@ import type { ChatTool, ToolContext } from "../tools";
 import type { Metrics } from "./engine";
 import { ideaKey, judge, logSummary, type Evidence } from "./log";
 import { historyCheck, luckCheck, variantKey, type ReturnStats } from "./luck";
-import { PRESETS, presetById, presetParams, sweepValues, type RuleSpec } from "./rules";
+import { CONDITIONS, PRESETS, customChanges, describeCustom, parseCustom, presetById, presetParams, sweepValues, type CustomSpec, type RuleSpec } from "./rules";
 import { runLab } from "./run";
 
 const pct = (x: number | null | undefined, d = 1) => (x === null || x === undefined ? null : Number((x * 100).toFixed(d)));
@@ -33,6 +33,68 @@ function brief(m: Metrics) {
   };
 }
 
+/* ------------------------------------------------- the user's own rules */
+
+/** One building block, as both chat models accept it: a type and the plain numbers it uses. */
+const COND_SCHEMA = {
+  type: "object",
+  properties: {
+    type: { type: "string", enum: CONDITIONS.map((c) => c.type) },
+    n: { type: "number" },
+    ma: { type: "string", enum: ["sma", "ema"] },
+    fast: { type: "number" },
+    slow: { type: "number" },
+    level: { type: "number" },
+    pct: { type: "number" },
+    k: { type: "number" },
+  },
+  required: ["type"],
+  additionalProperties: false,
+};
+
+/** A whole custom rule: what the Lab's builder makes. */
+export const CUSTOM_SCHEMA = {
+  type: "object",
+  properties: {
+    name: { type: "string", description: "Short name, in the user's words where they gave one." },
+    entry: { type: "array", items: COND_SCHEMA, description: "Every one must hold to buy (up to 6)." },
+    exit: { type: "array", items: COND_SCHEMA, description: "Any one sells (up to 6)." },
+    stopPct: { type: "number", description: "Sell if the close falls this % below the entry (0.5-90)." },
+    takePct: { type: "number", description: "Sell if the close rises this % above the entry (0.5-1000)." },
+    maxDays: { type: "number", description: "Sell after this many days held (1-365)." },
+    sizePct: { type: "number", description: "Share of the strategy's budget while in, 1-100 (default 100)." },
+  },
+  required: ["name", "entry"],
+  additionalProperties: false,
+};
+
+const BLOCKS = CONDITIONS.map((c) => `${c.type} (${c.label}; ${c.params.map((p) => `${p.key} ${p.min}-${p.max}`).join(", ")}${c.extra?.ma ? ", ma sma or ema" : ""})`).join("; ");
+
+export const saveLabRuleTool: ChatTool = {
+  name: "save_lab_rule",
+  description:
+    "Save the user's own trading rule to their Lab, built from what they describe in words or show in a picture (a strategy " +
+    "screenshot, notes, a checklist). The rule is data made of blocks, never code. It is spot and long-only and reads closed daily " +
+    "bars. Blocks: " +
+    BLOCKS +
+    ". Entry conditions must all hold to buy; any exit condition sells; a stop, a target and a maximum hold are extra ways out. " +
+    "Saving puts the rule in the Lab's 'My rules' list, where the user can test it or run it live (live only prepares cards they " +
+    "confirm). Saving never trades. Returns the rule as saved, in plain words, and anything that had to change.",
+  parameters: CUSTOM_SCHEMA as ChatTool["parameters"],
+  run: async (args, ctx) => {
+    const parsed = parseCustom(args);
+    if ("error" in parsed) return { error: parsed.error };
+    const changes = customChanges(args, parsed);
+    ctx.labRules.push(parsed);
+    return {
+      saved: parsed.name,
+      rule: describeCustom(parsed),
+      changes,
+      where: "The Lab tab, under My rules. It can be tested there or with run_backtest (pass it as custom).",
+    };
+  },
+};
+
 const beats = (a: Metrics, b: Metrics) => a.cagr > 0 && (a.calmar ?? Infinity) > (b.calmar ?? (b.cagr > 0 ? Infinity : -Infinity));
 const day = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 const RULES = PRESETS.filter((p) => p.id !== "hold");
@@ -52,7 +114,8 @@ export const runBacktestTool: ChatTool = {
     properties: {
       token: { type: "string", description: "Symbol (SOL, BTC, JUP…) or a mint." },
       mode: { type: "string", enum: ["walkforward", "single", "compare"] },
-      rule: { type: "string", enum: RULES.map((p) => p.id), description: "Not needed for compare." },
+      rule: { type: "string", enum: RULES.map((p) => p.id), description: "A built-in rule. Not needed for compare, or when custom is given." },
+      custom: { ...CUSTOM_SCHEMA, description: "The user's own rule (the same shape save_lab_rule takes), in place of rule." },
       // Every setting any rule takes, as plain numbers: a fixed shape both chat models accept.
       params: {
         type: "object",
@@ -70,10 +133,20 @@ export const runBacktestTool: ChatTool = {
     const mode = args.mode === "single" || args.mode === "compare" ? args.mode : "walkforward";
     const preset = typeof args.rule === "string" ? presetById(args.rule) : undefined;
     if (!token) return { error: "Pass a token." };
-    if (mode !== "compare" && (!preset || preset.id === "hold")) return { error: `Pick a rule: ${RULES.map((p) => p.id).join(", ")}.` };
+    let custom: CustomSpec | undefined;
+    if (!preset && args.custom && typeof args.custom === "object") {
+      const c = parseCustom(args.custom);
+      if ("error" in c) return { error: c.error };
+      custom = c;
+    }
+    if (mode !== "compare" && !custom && (!preset || preset.id === "hold")) return { error: `Pick a rule: ${RULES.map((p) => p.id).join(", ")}, or pass custom.` };
     const mult = typeof args.costMultiplier === "number" && args.costMultiplier >= 1 && args.costMultiplier <= 4 ? args.costMultiplier : 1;
     const safetySwitch = args.safetySwitch === true;
-    const spec: RuleSpec | undefined = preset ? { kind: "preset", id: preset.id, params: presetParams(preset, (args.params ?? {}) as Record<string, unknown>) } : undefined;
+    const spec: RuleSpec | undefined = custom
+      ? { kind: "custom", custom }
+      : preset
+        ? { kind: "preset", id: preset.id, params: presetParams(preset, (args.params ?? {}) as Record<string, unknown>) }
+        : undefined;
 
     const r = await runLab({ token, mode, spec, costMultiplier: mult, safetySwitch });
     if (r.status !== 200) return { error: String(r.json.error ?? "Backtest failed") };
