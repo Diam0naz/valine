@@ -1,17 +1,29 @@
 import "server-only";
 import { SYSTEM_PROMPT, TOOLS, runTool, type ChatImage, type ChatTurn, type ToolContext } from "../tools";
+import { leanPrompt, pickTools, trimTurns } from "./lean";
 
 // The chat's tool loop for providers that speak the OpenAI chat format (OpenRouter, Groq).
 
 export interface CompatProvider {
   baseUrl: string;
   keyEnv: string;
+  /** Room left for the reply. Groq counts it against the per-minute token budget, so keep it modest. */
+  maxTokens: number;
+  /** Send the slim request (lib/models/lean) instead of the full one. */
+  lean: boolean;
 }
 
-export const COMPAT: Record<"openrouter" | "groq", CompatProvider> = {
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY" },
-  groq: { baseUrl: "https://api.groq.com/openai/v1", keyEnv: "GROQ_API_KEY" },
+// OpenRouter and Groq get the slim request (lib/models/lean): their free tiers allow a few thousand
+// tokens a minute, and the full request is about 8,500. NVIDIA's free tier counts requests (40 a
+// minute), not tokens, so it gets the full request.
+export const COMPAT: Record<"openrouter" | "groq" | "nvidia", CompatProvider> = {
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", maxTokens: 1500, lean: true },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", keyEnv: "GROQ_API_KEY", maxTokens: 1200, lean: true },
+  nvidia: { baseUrl: "https://integrate.api.nvidia.com/v1", keyEnv: "NVIDIA_API_KEY", maxTokens: 4096, lean: false },
 };
+
+/** One call may take this long before the model counts as hung. */
+const CALL_TIMEOUT_MS = 25_000;
 
 /** A provider's error, with what's needed to sort it (lib/models/catalog classify). */
 export class ProviderError extends Error {
@@ -26,7 +38,7 @@ export class ProviderError extends Error {
 
 const MAX_ROUNDS = 4;
 
-const tools = TOOLS.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: t.parameters } }));
+const asTool = (t: (typeof TOOLS)[number]) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: t.parameters } });
 
 type Msg =
   | { role: "system" | "user" | "assistant"; content: unknown; tool_calls?: ToolCall[] }
@@ -65,10 +77,13 @@ export async function runCompat(
   ctx: ToolContext,
   deadline: number,
 ): Promise<{ reply: string; model: string }> {
+  const text = turns[turns.length - 1]?.content ?? "";
+  const names = provider.lean ? pickTools(text) : TOOLS.map((t) => t.name);
+  const tools = TOOLS.filter((t) => names.includes(t.name)).map(asTool);
   const messages: Msg[] = [
-    { role: "system", content: SYSTEM_PROMPT },
-    ...turns.map((t, i): Msg =>
-      images.length && i === turns.length - 1
+    { role: "system", content: provider.lean ? leanPrompt(SYSTEM_PROMPT, names, { images: images.length > 0, text }) : SYSTEM_PROMPT },
+    ...(provider.lean ? trimTurns(turns) : turns).map((t, i, kept): Msg =>
+      images.length && i === kept.length - 1
         ? {
             role: "user",
             content: [
@@ -93,9 +108,9 @@ export async function runCompat(
           messages,
           // On the last round, offer no tools so the model has to answer in text.
           ...(round < MAX_ROUNDS && { tools, tool_choice: "auto" }),
-          max_tokens: 4096,
+          max_tokens: provider.maxTokens,
         }),
-        signal: AbortSignal.timeout(Math.min(40_000, left)),
+        signal: AbortSignal.timeout(Math.min(CALL_TIMEOUT_MS, left)),
       });
     } catch (e) {
       throw new ProviderError(`${model}: ${e instanceof Error ? `${e.name} ${e.message}` : String(e)}`);

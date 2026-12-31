@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ModelHealth, REST_MS, classify, rank, scenarioOf, strengthOf, type Candidate } from "./catalog.ts";
+import { ModelHealth, REST_MS, classify, nvidiaChatModels, rank, scenarioOf, strengthOf, type Candidate } from "./catalog.ts";
 
 const c = (provider: Candidate["provider"], model: string, extra: Partial<Candidate> = {}): Candidate => ({
   provider,
@@ -81,4 +81,30 @@ test("errors are sorted by status and message", () => {
   assert.equal(classify(400, "This model does not support tools"), "unsupported");
   assert.equal(classify(404, "model not found"), "unsupported");
   assert.equal(classify(400, "bad request"), "other");
+});
+
+test("a spent free quota and a request over the size limit are sorted apart from no free tier", () => {
+  // What Gemini and Groq actually said on Dec 31.
+  assert.equal(classify(429, "You exceeded your current quota, please check your plan and billing details."), "quota");
+  assert.equal(
+    classify(413, "Request too large for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Requested 8485, please reduce your message size and try again. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"),
+    "too_large",
+  );
+  assert.equal(classify(429, "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"), "not_free");
+});
+
+test("NVIDIA's list is cut to chat models", () => {
+  const ids = [
+    "meta/llama-3.3-70b-instruct",
+    "nvidia/nv-embedqa-e5-v5",
+    "nvidia/llama-3.2-nv-rerankqa-1b-v2",
+    "meta/llama-guard-4-12b",
+    "qwen/qwen3-235b-a22b",
+    "deepseek-ai/deepseek-v3.1",
+    "stabilityai/stable-diffusion-3-medium",
+    "nvidia/llama-3.1-nemoguard-8b-content-safety",
+    "openai/gpt-oss-120b",
+    "bigcode/starcoder2-15b",
+  ];
+  assert.deepEqual(nvidiaChatModels(ids), ["meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "deepseek-ai/deepseek-v3.1", "openai/gpt-oss-120b"]);
 });
