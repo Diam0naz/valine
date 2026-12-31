@@ -156,7 +156,15 @@ function FeedStatus() {
     ...(sources.includes("b") ? [{ name: "Binance stream", status: bin }] : []),
     ...(sources.includes("c") ? [{ name: "On-chain prices", status: chain }] : []),
   ];
-  const status: ConnectionStatus = used.some((u) => u.status === "down") ? "down" : used.some((u) => u.status === "connecting") ? "connecting" : "live";
+  // A feed reads "down" until its chart subscribes, so give it a few seconds after load before
+  // calling it down.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 8000);
+    return () => clearTimeout(t);
+  }, []);
+  const worst: ConnectionStatus = used.some((u) => u.status === "down") ? "down" : used.some((u) => u.status === "connecting") ? "connecting" : "live";
+  const status: ConnectionStatus = worst === "down" && !settled ? "connecting" : worst;
   const label = status === "live" ? "Live" : status === "connecting" ? "Connecting" : "Data down";
   const word = (x: ConnectionStatus) => (x === "live" ? "live" : x === "connecting" ? "connecting" : "not answering");
   return (
