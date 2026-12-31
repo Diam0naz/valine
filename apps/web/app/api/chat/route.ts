@@ -68,8 +68,8 @@ export async function POST(req: Request) {
     const terminal = parseTerminalView((body as { terminal?: unknown }).terminal);
     const pulse = parsePulse((body as { pulse?: unknown }).pulse);
     const lab = parseLabDigest((body as { lab?: unknown }).lab);
-    const { reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
-    return Response.json({ reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, pictures });
+    const { reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, pictures } = await chat(turns, trade, images, journal, terminal, pulse, lab);
+    return Response.json({ reply, provider, model, free, scenario, focus, orders, watches, actions, plans, overlays, labRuns, labRules, pictures });
   } catch (err) {
     if (err instanceof ChatError) {
       return Response.json({ error: err.message }, { status: err.status });

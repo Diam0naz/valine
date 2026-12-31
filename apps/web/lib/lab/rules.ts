@@ -461,6 +461,35 @@ export function parseCustom(raw: unknown): CustomSpec | { error: string } {
   };
 }
 
+/** What parsing changed from what the model asked for, so the reply can say so instead of hiding it. */
+export function customChanges(raw: unknown, parsed: CustomSpec): string[] {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const out: string[] = [];
+  for (const side of ["entry", "exit"] as const) {
+    const given = Array.isArray(o[side]) ? (o[side] as Record<string, unknown>[]) : [];
+    if (given.length > 6) out.push(`Only the first 6 ${side} conditions were kept (${given.length} given).`);
+    given.slice(0, 6).forEach((g, i) => {
+      const def = CONDITIONS.find((c) => c.type === g.type);
+      const kept = parsed[side][i] as unknown as Record<string, unknown> | undefined;
+      if (!def || !kept) return;
+      for (const p of def.params) {
+        const asked = Number(g[p.key]);
+        if (g[p.key] === undefined) out.push(`${def.label}: no ${p.label} given, so ${p.default} was used.`);
+        else if (Number.isFinite(asked) && asked !== kept[p.key]) out.push(`${def.label}: ${p.label} ${asked} is outside ${p.min}-${p.max}, so ${kept[p.key]} was used.`);
+      }
+    });
+  }
+  const clampNote = (key: "stopPct" | "takePct" | "maxDays" | "sizePct", label: string) => {
+    const asked = Number(o[key]);
+    if (o[key] !== undefined && Number.isFinite(asked) && asked > 0 && parsed[key] !== undefined && asked !== parsed[key]) out.push(`${label} ${asked} was changed to ${parsed[key]} to fit the allowed range.`);
+  };
+  clampNote("stopPct", "Stop");
+  clampNote("takePct", "Target");
+  clampNote("maxDays", "Maximum hold");
+  clampNote("sizePct", "Size");
+  return out;
+}
+
 function holds(c: Cond, b: readonly Bar[]): boolean {
   const x = b[b.length - 1]!;
   const ma = (n: number, kind: "sma" | "ema" = "sma") => (kind === "ema" ? ema(b, n) : sma(b, n));
