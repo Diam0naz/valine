@@ -1063,3 +1063,7 @@ button.att-option:hover { border-color: var(--border-strong); }
 .lab-fate.unproven { color: var(--warn); border-color: var(--warn); }
 .lab-fate.died { color: var(--down); border-color: var(--down); }
 .lab-windows td, .lab-windows th { font-size: 11px; }
+/* steadier chart legend (31 Dec): values keep their width, so the row doesn't shift as the crosshair moves */
+.chart-legend [data-cell] { display: inline-block; min-width: 8ch; font-variant-numeric: tabular-nums; }
+.chart-legend [data-cell="chg"] { min-width: 7ch; }
+.chart-compare button.link { pointer-events: auto; font: inherit; color: inherit; text-decoration: underline; opacity: 0.8; padding: 0; background: none; border: 0; cursor: pointer; }

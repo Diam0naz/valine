@@ -175,6 +175,15 @@ most 8% per event, anchored on the pointer) and pans horizontally at under half 
 stops at the oldest loaded bar, so no blank space opens on the left, and allows empty space right of
 the latest bar of up to 30% of the view (at least 8 bars) for drawing levels ahead. Logic:
 `apps/web/lib/chart/viewport.ts`.
+
+**Steadier chart and comparing (31 Dec):** the price axis holds still while the bars on screen fit
+it and fill at least 60% of it, grows just enough when they don't, and refits after a far jump.
+Comparing no longer uses the library's percentage axis (which re-based both lines to the first bar on
+screen at every scroll): the other token is scaled to meet this one at a fixed bar, marked with a dot
+(the left edge of the view when the comparison started; "restart here" moves it). The axis stays in
+this token's price, so drawings line up; the legend and the other token's label read % change since
+that bar. Legend values keep their width, so the row doesn't shift as the crosshair moves.
+Logic: `apps/web/lib/chart/steady.ts`.
 ### Chart analysis by chat
 
 The chat knows which pair and timeframe are on screen (sent with each message). "Do technical
