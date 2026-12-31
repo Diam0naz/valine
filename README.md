@@ -85,8 +85,10 @@ how many charts are resting. It can switch Smart refresh off to compare.
 
 1. **Which models:** every provider with a key on the server lists its models live, every 15
    minutes. Gemini's Flash models (Pro is paid and left out unless `GEMINI_ALLOW_PAID=1`),
-   OpenRouter's zero-priced models with tool calling (`OPENROUTER_API_KEY`), and Groq's free-tier
-   models (`GROQ_API_KEY`). When a list can't be read, a short built-in list stands in. Claude
+   OpenRouter's zero-priced models with tool calling (`OPENROUTER_API_KEY`), Groq's free-tier
+   models (`GROQ_API_KEY`) and NVIDIA's hosted chat models (`NVIDIA_API_KEY`, 40 requests a minute).
+   OpenRouter and Groq get a slim request (the tools a message needs and the instructions for them),
+   because their free tiers count tokens per minute. When a list can't be read, a short built-in list stands in. Claude
    (`claude-opus-5-5`, paid) is last, only when `ANTHROPIC_API_KEY` is set.
 2. **Which one answers:** each message is a quick ask, an analysis (backtests, setups, levels,
    strategy, "why", long messages) or one with pictures. Analysis goes to the strongest model,

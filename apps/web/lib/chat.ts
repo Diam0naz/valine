@@ -86,6 +86,7 @@ async function runOne(c: Candidate, turns: ChatTurn[], images: ChatImage[], ctx:
       return runGemini(c.model, turns, images, ctx, deadline);
     case "openrouter":
     case "groq":
+    case "nvidia":
       return runCompat(COMPAT[c.provider], c.model, turns, images, ctx, deadline);
     case "claude":
       return runClaude(turns, images, ctx);

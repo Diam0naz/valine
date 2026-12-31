@@ -7,7 +7,7 @@
 // fails is rested for a while that depends on why: a busy model for minutes, a model the key
 // can't use for free for hours.
 
-export type ProviderId = "gemini" | "openrouter" | "groq" | "claude";
+export type ProviderId = "gemini" | "openrouter" | "groq" | "nvidia" | "claude";
 
 export interface Candidate {
   provider: ProviderId;
@@ -182,3 +182,15 @@ export function classify(status: number | undefined, message: string): FailureKi
   if (status === undefined || status >= 500 || /timeout|timed out|abort|overload|unavailable|fetch failed/.test(m)) return "busy";
   return "other";
 }
+
+/* ------------------------------------------------------------- NVIDIA */
+
+// NVIDIA's list mixes chat models with embedders, rerankers, guards, speech and image models, and
+// doesn't say which chat models take tools. Keep chat-shaped names; a model that refuses tools is
+// marked "unsupported" by the router on its first try and rested.
+const NVIDIA_SKIP =
+  /(embed|rerank|retriever|guard|safety|reward|nemoguard|parse|ocr|clip|cosmos|whisper|asr|tts|riva|fastpitch|flux|sdxl|stable-diffusion|vista|paligemma|kosmos|deplot|fuyu|neva|nvclip|bge|e5-|arctic-embed|starcoder|codegemma|code-?llama|granite-.*-code|usdcode|-base\b|\bbase$|gemma-2b|-1b\b|-3b\b|tiny|mini-?4k)/i;
+const NVIDIA_CHAT = /(instruct|chat|-it\b|gpt-oss|deepseek|qwen|kimi|nemotron|llama-4|mistral|mixtral|glm|minimax|phi-4|maverick|scout)/i;
+
+/** Chat models from NVIDIA's list: not embedders, guards, speech, image or code-only models. */
+export const nvidiaChatModels = (ids: string[]) => ids.filter((id) => NVIDIA_CHAT.test(id) && !NVIDIA_SKIP.test(id));

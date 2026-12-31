@@ -1,11 +1,12 @@
 import "server-only";
-import { strengthOf, type Candidate, type ProviderId } from "./catalog";
+import { nvidiaChatModels, strengthOf, type Candidate, type ProviderId } from "./catalog";
 
 // Live model lists, from each provider that has a key on the server. Refreshed every 15 minutes;
 // when a list can't be read, a short built-in list stands in so the chat still answers.
 //
-// Free only: Gemini's Flash models (Pro has no free tier), OpenRouter models priced at zero, and
-// Groq's models (free on a free-tier key). Claude is the paid fallback, last in line.
+// Free only: Gemini's Flash models (Pro has no free tier), OpenRouter models priced at zero, Groq's
+// models (free on a free-tier key) and NVIDIA's hosted models (free tier, 40 requests a minute).
+// Claude is the paid fallback, last in line.
 
 const LIST_TTL_MS = 15 * 60_000;
 const FAILED_LIST_TTL_MS = 2 * 60_000;
@@ -17,6 +18,7 @@ export const PROVIDER_KEYS: Record<ProviderId, string> = {
   gemini: "GEMINI_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
   groq: "GROQ_API_KEY",
+  nvidia: "NVIDIA_API_KEY",
   claude: "ANTHROPIC_API_KEY",
 };
 
@@ -134,6 +136,28 @@ async function groqList(): Promise<Candidate[]> {
 
 const GROQ_DEFAULTS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
 
+/* -------------------------------------------------------------- NVIDIA */
+
+export function nvidiaCandidate(id: string) {
+  return {
+    provider: "nvidia" as const,
+    model: id,
+    free: true,
+    vision: /(vision|-vl\b|vl-|maverick|scout|llama-4|multimodal|omni)/i.test(id),
+    tools: true,
+    strength: strengthOf(id),
+  };
+}
+
+async function nvidiaList(): Promise<Candidate[]> {
+  const j = (await getJson("https://integrate.api.nvidia.com/v1/models", { Authorization: `Bearer ${process.env.NVIDIA_API_KEY ?? ""}` })) as {
+    data?: unknown;
+  };
+  return nvidiaChatModels(arr(j.data).map((m) => String(m.id ?? "")).filter(Boolean)).map(nvidiaCandidate);
+}
+
+const NVIDIA_DEFAULTS = ["meta/llama-3.3-70b-instruct", "openai/gpt-oss-120b", "qwen/qwen3-235b-a22b", "deepseek-ai/deepseek-v3.1"];
+
 /* --------------------------------------------------------------- all */
 
 const SOURCES: Record<Exclude<ProviderId, "claude">, { list: () => Promise<Candidate[]>; fallback: () => Candidate[] }> = {
@@ -143,6 +167,7 @@ const SOURCES: Record<Exclude<ProviderId, "claude">, { list: () => Promise<Candi
     list: groqList,
     fallback: () => GROQ_DEFAULTS.map((model) => ({ provider: "groq" as const, model, free: true, vision: false, tools: true, strength: strengthOf(model) })),
   },
+  nvidia: { list: nvidiaList, fallback: () => NVIDIA_DEFAULTS.map(nvidiaCandidate) },
 };
 
 const CLAUDE: Candidate = { provider: "claude", model: "claude-opus-5-5", free: false, vision: true, tools: true, strength: 9.5 };
@@ -178,7 +203,7 @@ export async function candidates(): Promise<{ list: Candidate[]; sources: Source
   );
   const list = lists.flatMap((l) => l.list);
   if (isSetUp("claude")) list.push(CLAUDE);
-  const sources: SourceStatus[] = (["gemini", "openrouter", "groq", "claude"] as ProviderId[]).map((p) => {
+  const sources: SourceStatus[] = (["gemini", "openrouter", "groq", "nvidia", "claude"] as ProviderId[]).map((p) => {
     const l = lists.find((x) => x.p === p);
     return { provider: p, setUp: isSetUp(p), live: p === "claude" ? isSetUp(p) : !!l?.live, models: p === "claude" ? (isSetUp(p) ? 1 : 0) : (l?.list.length ?? 0) };
   });

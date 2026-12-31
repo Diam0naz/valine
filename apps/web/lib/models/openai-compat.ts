@@ -9,13 +9,17 @@ export interface CompatProvider {
   keyEnv: string;
   /** Room left for the reply. Groq counts it against the per-minute token budget, so keep it modest. */
   maxTokens: number;
+  /** Send the slim request (lib/models/lean) instead of the full one. */
+  lean: boolean;
 }
 
-// Both get the slim request (lib/models/lean): free tiers here allow a few thousand tokens a minute,
-// and the full request is about 8,500.
-export const COMPAT: Record<"openrouter" | "groq", CompatProvider> = {
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", maxTokens: 1500 },
-  groq: { baseUrl: "https://api.groq.com/openai/v1", keyEnv: "GROQ_API_KEY", maxTokens: 1200 },
+// OpenRouter and Groq get the slim request (lib/models/lean): their free tiers allow a few thousand
+// tokens a minute, and the full request is about 8,500. NVIDIA's free tier counts requests (40 a
+// minute), not tokens, so it gets the full request.
+export const COMPAT: Record<"openrouter" | "groq" | "nvidia", CompatProvider> = {
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", maxTokens: 1500, lean: true },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", keyEnv: "GROQ_API_KEY", maxTokens: 1200, lean: true },
+  nvidia: { baseUrl: "https://integrate.api.nvidia.com/v1", keyEnv: "NVIDIA_API_KEY", maxTokens: 4096, lean: false },
 };
 
 /** One call may take this long before the model counts as hung. */
@@ -74,11 +78,11 @@ export async function runCompat(
   deadline: number,
 ): Promise<{ reply: string; model: string }> {
   const text = turns[turns.length - 1]?.content ?? "";
-  const names = pickTools(text);
+  const names = provider.lean ? pickTools(text) : TOOLS.map((t) => t.name);
   const tools = TOOLS.filter((t) => names.includes(t.name)).map(asTool);
   const messages: Msg[] = [
-    { role: "system", content: leanPrompt(SYSTEM_PROMPT, names, { images: images.length > 0, text }) },
-    ...trimTurns(turns).map((t, i, kept): Msg =>
+    { role: "system", content: provider.lean ? leanPrompt(SYSTEM_PROMPT, names, { images: images.length > 0, text }) : SYSTEM_PROMPT },
+    ...(provider.lean ? trimTurns(turns) : turns).map((t, i, kept): Msg =>
       images.length && i === kept.length - 1
         ? {
             role: "user",
