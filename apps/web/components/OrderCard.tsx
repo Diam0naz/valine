@@ -13,6 +13,7 @@ import { auditFill } from "@/lib/pulse/mev";
 import { usePulse } from "@/lib/pulse/store";
 import { isExit } from "@/lib/portfolio/model";
 import { useTrading } from "./trading";
+import { DevnetTrial } from "./DevnetTrial";
 import { CoachCalls, type CoachResult } from "./coach/CoachCalls";
 import { useCoach } from "@/lib/coach/store";
 import { moodMismatch, moodText } from "@valine/mood";
@@ -398,6 +399,9 @@ export function OrderCard({ draft }: { draft: OrderDraft }) {
             </>
           )}
         </p>
+      )}
+      {done && (
+        <DevnetTrial entry={trading.journal.find((e) => e.id === state.entry.id) ?? state.entry} />
       )}
 
       {!done && state.kind !== "moved" && (

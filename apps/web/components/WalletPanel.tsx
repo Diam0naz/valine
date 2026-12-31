@@ -15,7 +15,7 @@ const TOKKENLY_URL = /^https:\/\//.test(process.env.NEXT_PUBLIC_TOKKENLY_URL ?? 
 
 export function WalletPanel() {
   const { publicKey } = useWallet();
-  const { walletUsd } = useTrading();
+  const { walletUsd, cluster } = useTrading();
   const address = publicKey?.toBase58();
 
   return (
@@ -28,8 +28,8 @@ export function WalletPanel() {
       )}
       <WalletMultiButton />
       {address && (
-        // Mainnet value (SOL + tokens Jupiter can price), used for the wallet-share warning.
-        <span className="wallet-value num" title={`${address} · value on mainnet`}>
+        // Value on the chosen network: real funds on Mainnet (the wallet-share warning uses it), practice on Devnet.
+        <span className={`wallet-value num ${cluster}`} title={`${address} · ${cluster === "devnet" ? "test funds on Devnet, valued at Mainnet prices" : "value on Mainnet"}`}>
           {walletUsd !== null ? `$${walletUsd.toFixed(2)}` : "…"}
         </span>
       )}

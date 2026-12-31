@@ -1098,3 +1098,28 @@ button.att-option:hover { border-color: var(--border-strong); }
 .speed-stats { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 6px 8px 2px; font-size: 11px; }
 .speed-stats dt { color: var(--text-low); }
 .speed-stats dd { margin: 0; color: var(--text-hi); font-family: var(--font-num); text-align: right; }
+
+/* Network and accounts (Portfolio top) */
+.pf-account { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--inset-bg); }
+.pf-account.devnet { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.pf-account-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pf-account-row.small { font-size: 11px; }
+.pf-mode { font: 10px var(--font-num); text-transform: uppercase; letter-spacing: 0.08em; }
+.pf-mode.paper { color: var(--accent); }
+.pf-mode.live { color: var(--down); }
+.pf-addr { margin-left: auto; font-size: 11px; }
+.pf-net-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-mid); }
+.pf-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.pf-card { display: grid; gap: 3px; padding: 9px 10px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: none; color: var(--text-hi); cursor: pointer; transition: border-color 120ms, background 120ms; }
+.pf-card:hover:not(:disabled) { border-color: var(--text-low); }
+.pf-card.on { border-color: var(--accent); background: var(--active-bg); }
+.pf-card:disabled { cursor: default; opacity: 0.6; }
+.pf-card-value { font-size: 18px; }
+.pf-card-sub { font-size: 11px; line-height: 1.4; }
+.pf-testsol { display: inline-flex; align-items: center; gap: 8px; }
+.net-switch.mainnet button.on { color: var(--down); }
+.net-chip { font: 10px var(--font-num); text-transform: uppercase; letter-spacing: 0.08em; }
+.net-chip.devnet { color: var(--accent); }
+.net-chip.mainnet { color: var(--down); }
+.wallet-value.devnet { color: var(--accent); }
+.order-trial { margin: 6px 0 0; font-size: 11px; line-height: 1.5; }

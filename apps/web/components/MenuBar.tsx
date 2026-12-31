@@ -4,6 +4,9 @@ import { OfflineBadge } from "./OfflineBadge";
 import { useEffect, useState } from "react";
 import type { ConnectionStatus } from "@/lib/chart/types";
 import { binance } from "@/lib/chart/market";
+import { onchain } from "@/lib/chart/onchain";
+import { useNetwork } from "@/lib/network-store";
+import { LAYOUT_PANES } from "@/lib/terminal/model";
 import { usePulse } from "@/lib/pulse/store";
 import type { WindowId } from "@/lib/terminal/model";
 import { useTerminal } from "@/lib/terminal/store";
@@ -58,6 +61,7 @@ export function MenuBar({
         <KillSwitch />
         <PulseButton />
         <Settings />
+        <NetworkChip />
         <WalletPanel />
         <FeedStatus />
         <Clock />
@@ -134,15 +138,60 @@ function PulseButton() {
   );
 }
 
+/**
+ * Market data at a glance, for the charts on screen: Binance's stream for Binance charts, on-chain
+ * polling for on-chain ones. Before, this showed Binance's stream alone, which reads "down" whenever
+ * no Binance chart is open (an on-chain chart only), so the bar said offline when nothing was wrong.
+ */
 function FeedStatus() {
-  const [status, setStatus] = useState<ConnectionStatus>("down");
-  useEffect(() => binance.subscribeStatus(setStatus), []);
-  const label = status === "live" ? "Live" : status === "connecting" ? "Connecting" : "Offline";
+  const [bin, setBin] = useState<ConnectionStatus>("down");
+  const [chain, setChain] = useState<ConnectionStatus>("down");
+  useEffect(() => binance.subscribeStatus(setBin), []);
+  useEffect(() => onchain.subscribeStatus(setChain), []);
+  const sources = useTerminal((s) => {
+    const shown = s.panes.slice(0, LAYOUT_PANES[s.layout]);
+    return `${shown.some((p) => p.source !== "onchain") ? "b" : ""}${shown.some((p) => p.source === "onchain") ? "c" : ""}`;
+  });
+  const used: { name: string; status: ConnectionStatus }[] = [
+    ...(sources.includes("b") ? [{ name: "Binance stream", status: bin }] : []),
+    ...(sources.includes("c") ? [{ name: "On-chain prices", status: chain }] : []),
+  ];
+  // A feed reads "down" until its chart subscribes, so give it a few seconds after load before
+  // calling it down.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 8000);
+    return () => clearTimeout(t);
+  }, []);
+  const worst: ConnectionStatus = used.some((u) => u.status === "down") ? "down" : used.some((u) => u.status === "connecting") ? "connecting" : "live";
+  const status: ConnectionStatus = worst === "down" && !settled ? "connecting" : worst;
+  const label = status === "live" ? "Live" : status === "connecting" ? "Connecting" : "Data down";
+  const word = (x: ConnectionStatus) => (x === "live" ? "live" : x === "connecting" ? "connecting" : "not answering");
   return (
-    <span className="menu-status" title={`Binance market data: ${label.toLowerCase()}`}>
+    <span className="menu-status" title={`Market data for the charts on screen:\n${used.map((u) => `${u.name}: ${word(u.status)}`).join("\n")}`}>
       <span className={`led ${status}`} />
       {label}
     </span>
+  );
+}
+
+/** Devnet or Mainnet: a tap opens the Portfolio, where the switch is. */
+function NetworkChip() {
+  const cluster = useNetwork((s) => s.cluster);
+  const open = () => {
+    const t = useTerminal.getState();
+    t.setActivityTab("portfolio");
+    t.setOpen("activity", true);
+  };
+  return (
+    <button
+      type="button"
+      className={`menu-item net-chip ${cluster}`}
+      onClick={open}
+      title={cluster === "devnet" ? "Devnet: test funds, every order is paper. Switch in Portfolio." : "Mainnet: your real wallet. Switch in Portfolio."}
+    >
+      {cluster === "devnet" ? "Devnet" : "Mainnet"}
+    </button>
   );
 }
 

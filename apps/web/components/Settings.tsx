@@ -14,7 +14,7 @@ const range = (r: { low: number; high: number } | null) => (r ? `${Math.round(r.
 
 /** The go-live ladder, risk limits, the drawdown stop and the MEV guard. Paper and the limits are on by default. */
 export function Settings() {
-  const { settings, setRisk, resetRisk, setStep, setMevGuard, today, limits, ladder, ladderNote, drawdown, resumeDrawdown } = useTrading();
+  const { settings, setRisk, resetRisk, setStep, setMevGuard, today, limits, ladder, ladderNote, drawdown, resumeDrawdown, cluster } = useTrading();
   const { risk, paper, step } = settings;
   const stopped = drawdown.drawdown >= usdToMicros(limits.drawdownStopUsd);
 
@@ -24,7 +24,7 @@ export function Settings() {
     if (next !== step + 1 || ladder.canStepUp !== next) return;
     const at = ladderSettings(risk, next);
     const ok = window.confirm(
-      `Step up to "${LADDER[next].name}"?\n\nConfirmed orders will ask your wallet to sign real swaps on Solana mainnet with real funds, at $${at.maxTradeUsd} per trade and a $${at.dailyLossCapUsd} daily loss cap. Every order still needs your Confirm and your signature.`,
+      `Step up to "${LADDER[next].name}"?\n\nConfirmed orders will ask your wallet to sign real swaps on Solana Mainnet with real funds (once you switch to Mainnet in the Portfolio), at $${at.maxTradeUsd} per trade and a $${at.dailyLossCapUsd} daily loss cap. Every order still needs your Confirm and your signature.`,
     );
     if (ok) setStep(next);
   }
@@ -73,6 +73,9 @@ export function Settings() {
           {ladder.missing.length > 0 && <p className="muted">The next step unlocks after {ladder.missing.join(", ")}.</p>}
           {ladder.canStepUp !== null && <p className="muted">&ldquo;{LADDER[ladder.canStepUp].name}&rdquo; is unlocked. It starts only when you choose it.</p>}
           {ladderNote && <p className="ladder-note">{ladderNote}</p>}
+          {cluster === "devnet" && step > 0 && (
+            <p className="ladder-note">You're on Devnet, so every order stays paper. Switch to Mainnet in the Portfolio to trade at this step.</p>
+          )}
         </div>
 
         <p className="label">Risk</p>
