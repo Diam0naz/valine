@@ -8,6 +8,7 @@ import { quote, sizeOrder, type ProposeArgs } from "./orders";
 import { NoMarketError, binancePair, fetchCandles } from "./candles";
 import { NoPoolError, onchainCandles } from "./onchain";
 import { analyzeCandles, roundPrice, STUDY_TYPES, studyLabel } from "./chart/analysis";
+import { CHART_STYLES, parseChartStyle } from "./chart/styles";
 import { LEVEL_KINDS } from "./chart/actions";
 import { TIMEFRAMES, type Candle, type Timeframe } from "./chart/types";
 import { getFeed, type FeedToken } from "./feed";
@@ -593,7 +594,7 @@ export const updateChartTool: ChatTool = {
   name: "update_chart",
   description:
     "Change one chart pane: show another token or timeframe, draw (hline levels, trendlines, rays, rect zones, fib " +
-    `retracements, vlines, text notes; shown in amber with an AI tag), add or remove indicators (${STUDY_TYPES.join(", ")}). ` +
+    `retracements, vlines, text notes; shown in amber with an AI tag), add or remove indicators (${STUDY_TYPES.join(", ")}; up to 8 per pane), and change how the price is drawn (${CHART_STYLES.join(", ")}). ` +
     "clear: true removes your earlier drawings and the pane's indicators first; it never touches the user's drawings.",
   parameters: {
     type: "object",
@@ -619,6 +620,11 @@ export const updateChartTool: ChatTool = {
       },
       remove_indicators: { type: "array", description: "Indicator labels to remove, as listed for the pane (e.g. 'EMA 20').", items: { type: "string" } },
       scale: { type: "string", enum: ["linear", "log"], description: "Price axis. Log suits long ranges and big moves." },
+      style: {
+        type: "string",
+        enum: [...CHART_STYLES],
+        description: "How the price is drawn. heikin (Heikin Ashi) smooths noise so trends read as runs of one colour; hollow, bars, line, steps, area, baseline.",
+      },
       compare: {
         type: "string",
         description: "Overlay another token (symbol, e.g. BTC) as % change from the left edge of the view; 'none' removes it.",
@@ -651,10 +657,11 @@ export const updateChartTool: ChatTool = {
       else drawings.push(d);
     }
     const scale = args.scale === "log" || args.scale === "linear" ? args.scale : undefined;
+    const style = parseChartStyle(args.style);
     const compare =
       typeof args.compare === "string" && /^(none|off)$/i.test(args.compare.trim()) ? null : (parseSymbol(args.compare) ?? undefined);
     const changesPane = !!(
-      symbol || mint || timeframe || args.clear === true || studies.length || removeStudies.length || scale || compare !== undefined
+      symbol || mint || timeframe || args.clear === true || studies.length || removeStudies.length || scale || compare !== undefined || style
     );
     if (!changesPane && !drawings.length) return { error: refused.length ? refused.join(" ") : "Nothing to change." };
     if (changesPane) {
@@ -669,6 +676,7 @@ export const updateChartTool: ChatTool = {
         ...(removeStudies.length && { removeStudies }),
         ...(scale && { scale }),
         ...(compare !== undefined && { compare }),
+        ...(style && { style }),
       });
       if (symbol || timeframe) {
         showOnPane(ctx, pane, symbol ?? view?.symbol ?? "SOL", timeframe ?? view?.timeframe ?? "1h", mint, mint ? "onchain" : view?.source);
@@ -684,6 +692,7 @@ export const updateChartTool: ChatTool = {
       ...(studies.length && { indicators: studies.map(studyLabel) }),
       ...(scale && { scale }),
       ...(compare !== undefined && { compare: compare ?? "removed" }),
+      ...(style && { style }),
       ...(refused.length && { refused }),
       note: "Drawing ids can be erased with erase_drawings or used as plan triggers with arm_plan.",
     };

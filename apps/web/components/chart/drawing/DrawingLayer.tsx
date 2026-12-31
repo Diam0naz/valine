@@ -5,7 +5,7 @@
 // carry an AI tag), and keyboard undo/redo/delete for the active pane.
 
 import { setInteractive } from "@/lib/chart/viewport";
-import type { IChartApi, ISeriesApi, Logical } from "lightweight-charts";
+import type { IChartApi, ISeriesApi, Logical, SeriesType } from "lightweight-charts";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { CandleFeed } from "@/lib/chart/feed";
 import { fmtCountdown, fmtPercent, fmtPrice } from "@/lib/chart/format";
@@ -49,7 +49,7 @@ export function DrawingLayer({
   active,
 }: {
   chart: IChartApi;
-  series: ISeriesApi<"Candlestick">;
+  series: ISeriesApi<SeriesType>;
   chartKey: string;
   feed: CandleFeed;
   container: RefObject<HTMLDivElement | null>;

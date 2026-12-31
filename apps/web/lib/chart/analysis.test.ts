@@ -45,7 +45,7 @@ test("parseStudy accepts known types, clamps periods, rejects junk", () => {
   assert.deepEqual(parseStudy({ type: "rsi" }), { type: "rsi", period: 14 });
   assert.deepEqual(parseStudy({ type: "ema", period: 9999 }), { type: "ema", period: 20 });
   assert.deepEqual(parseStudy({ type: "macd" }), { type: "macd" });
-  assert.equal(parseStudy({ type: "ichimoku" }), null);
+  assert.equal(parseStudy({ type: "renko" }), null);
   assert.equal(parseStudy("ema"), null);
 });
 
