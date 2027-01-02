@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ModelHealth, REST_MS, classify, nvidiaChatModels, rank, scenarioOf, strengthOf, type Candidate } from "./catalog.ts";
+import { ModelHealth, REST_MS, SLOW_TRY_MS, TryPlan, classify, nvidiaChatModels, rank, scenarioOf, spread, strengthOf, type Candidate } from "./catalog.ts";
 
 const c = (provider: Candidate["provider"], model: string, extra: Partial<Candidate> = {}): Candidate => ({
   provider,
@@ -107,4 +107,70 @@ test("NVIDIA's list is cut to chat models", () => {
     "bigcode/starcoder2-15b",
   ];
   assert.deepEqual(nvidiaChatModels(ids), ["meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "deepseek-ai/deepseek-v3.1", "openai/gpt-oss-120b"]);
+});
+
+test("providers take turns, so one bad provider can't use up a message", () => {
+  const h = new ModelHealth();
+  const list = [c("nvidia", "a/one-8b"), c("nvidia", "b/two-12b"), c("nvidia", "c/three-flash"), c("gemini", "gemini-4-argon"), c("groq", "openai/gpt-oss-120b")];
+  const out = spread(rank(list, "quick", h, 0));
+  assert.deepEqual(new Set(out.slice(0, 3).map((r) => r.provider)), new Set(["nvidia", "gemini", "groq"]), "each provider once before any twice");
+});
+
+test("before anything is measured, a quick ask goes to Groq first", () => {
+  const h = new ModelHealth();
+  const out = rank([c("nvidia", "nvidia/nemotron-3.5-decision-8b"), c("gemini", "gemini-3.8-flash"), c("groq", "openai/gpt-oss-120b")], "quick", h, 0);
+  assert.equal(out[0]!.provider, "groq");
+});
+
+test("Jan 2 on the live site: quick 404s don't count, a timed-out provider waits its turn", () => {
+  // What production saw: two NVIDIA models the key can't call (404 in ms), then NVIDIA timeouts,
+  // then a retired Gemini model. The old router gave up after five tries without reaching Groq.
+  const h = new ModelHealth();
+  const list = [
+    c("nvidia", "nvidia/nemotron-3.5-decision-8b"),
+    c("nvidia", "google/gemma-3-12b-it"),
+    c("nvidia", "minimaxai/minimax-m3.1-flash"),
+    c("nvidia", "z-ai/glm-5.3-flash"),
+    c("gemini", "gemini-4-argon"),
+    c("gemini", "gemini-3.8-flash"),
+    c("groq", "openai/gpt-oss-120b"),
+  ];
+  const plan = new TryPlan(rank(list, "quick", h, 0));
+  const outcome: Record<string, { ms: number; kind?: "unsupported" | "busy" }> = {
+    "nvidia/nemotron-3.5-decision-8b": { ms: 60, kind: "unsupported" },
+    "google/gemma-3-12b-it": { ms: 60, kind: "unsupported" },
+    "minimaxai/minimax-m3.1-flash": { ms: 25_000, kind: "busy" },
+    "z-ai/glm-5.3-flash": { ms: 25_000, kind: "busy" },
+    "gemini-4-argon": { ms: 90, kind: "unsupported" },
+    "gemini-3.8-flash": { ms: 22_000, kind: "busy" },
+  };
+  const tried: string[] = [];
+  for (let m = plan.next(); m; m = plan.next()) {
+    tried.push(m.model);
+    const o = outcome[m.model];
+    if (!o) break; // answered
+    plan.settled(m, o.ms, o.kind);
+  }
+  assert.equal(tried.at(-1), "openai/gpt-oss-120b", "Groq gets to answer");
+  assert.ok(tried.filter((m) => outcome[m]?.kind === "busy").length <= 2, "no more than two slow failures before Groq");
+});
+
+test("only slow tries count toward the limit", () => {
+  const list = Array.from({ length: 8 }, (_, i) => c("nvidia", `m/model-${i}-8b`));
+  const plan = new TryPlan(rank(list, "quick", new ModelHealth(), 0), 2);
+  let n = 0;
+  for (let m = plan.next(); m; m = plan.next()) {
+    n++;
+    plan.settled(m, n <= 5 ? 50 : SLOW_TRY_MS, n <= 5 ? "unsupported" : "busy");
+  }
+  assert.equal(n, 7, "five quick refusals, then two slow tries, then stop");
+});
+
+test("a provider that refuses the key is dropped for the message", () => {
+  const plan = new TryPlan(rank([c("gemini", "gemini-3.8-flash"), c("gemini", "gemini-3.6-flash"), c("groq", "g-70b")], "deep", new ModelHealth(), 0));
+  const first = plan.next()!;
+  plan.settled(first, 100, "auth");
+  const rest: string[] = [];
+  for (let m = plan.next(); m; m = plan.next()) { rest.push(m.provider); plan.settled(m, 100, "other"); }
+  assert.ok(!rest.includes(first.provider));
 });

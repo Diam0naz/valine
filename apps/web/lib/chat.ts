@@ -3,7 +3,7 @@ import type { CustomSpec } from "./lab/rules";
 import Anthropic from "@anthropic-ai/sdk";
 import { runClaude } from "./claude";
 import { runGemini } from "./gemini";
-import { ModelHealth, SKIP_WHILE_RESTING, classify, rank, scenarioOf, type Candidate, type FailureKind, type ProviderId, type Scenario } from "./models/catalog";
+import { ModelHealth, TryPlan, classify, rank, scenarioOf, type Candidate, type FailureKind, type ProviderId, type Scenario } from "./models/catalog";
 import { COMPAT, ProviderError, runCompat } from "./models/openai-compat";
 import { candidates } from "./models/sources";
 import type { JournalDigest, OrderDraft, TradeContext, Watch } from "./order-types";
@@ -65,8 +65,6 @@ const health = new ModelHealth();
 
 /** Time for all tries together, inside the route's 120 s. */
 const TURN_BUDGET_MS = 105_000;
-/** Models tried for one message before giving up. */
-const MAX_TRIES = 5;
 
 export interface Attempt {
   provider: ProviderId;
@@ -135,20 +133,15 @@ export async function chat(
   const started = Date.now();
   const deadline = started + TURN_BUDGET_MS;
   const attempts: Attempt[] = [];
-  const refused = new Set<ProviderId>();
-  let tries = 0;
-  for (const c of order) {
-    if (tries >= MAX_TRIES || deadline - Date.now() < 3_000) break;
-    if (refused.has(c.provider)) continue;
-    // A model whose quota is spent, or that refused this size, won't answer seconds later: don't wait on it.
-    if (c.resting && c.record.lastFailure && SKIP_WHILE_RESTING.has(c.record.lastFailure)) continue;
-    tries++;
+  const plan = new TryPlan(order);
+  for (let c = plan.next(); c && deadline - Date.now() >= 3_000; c = plan.next()) {
     // A fresh context per try: nothing from a failed try leaks into the next answer.
     const ctx: ToolContext = { trade, orders: [], watches: [], journal, terminal, actions: [], plans: [], overlays: [], lab: { trials: lab.trials, log: lab.log }, labRuns: [], labRules: [], notes: [], pictures: [] };
     const t0 = Date.now();
     try {
       const r = await runOne(c, turns, images, ctx, deadline);
       health.success(c, Date.now() - t0);
+      plan.settled(c, Date.now() - t0);
       attempts.push({ provider: c.provider, model: c.model, ok: true, ms: Date.now() - t0 });
       if (attempts.length > 1) console.info(`[chat] ${scenario}: answered by ${c.provider}:${r.model} after ${attempts.length - 1} failed tries`);
       return {
@@ -171,11 +164,9 @@ export async function chat(
       const info = errorInfo(err);
       const kind = classify(info.status, info.message);
       health.failure(c, kind, Date.now(), info.retryAfterMs);
-      // A refused key is the provider's, not the model's: rest all its models and skip them now.
-      if (kind === "auth") {
-        refused.add(c.provider);
-        for (const o of order) if (o.provider === c.provider) health.failure(o, "auth", Date.now());
-      }
+      plan.settled(c, Date.now() - t0, kind);
+      // A refused key is the provider's, not the model's: rest all its models (the plan skips them now).
+      if (kind === "auth") for (const o of order) if (o.provider === c.provider) health.failure(o, "auth", Date.now());
       attempts.push({ provider: c.provider, model: c.model, ok: false, ms: Date.now() - t0, failure: kind });
       console.warn(`[chat] ${c.provider}:${c.model} failed (${kind}): ${info.message.slice(0, 300)}`);
     }

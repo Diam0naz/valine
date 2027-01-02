@@ -125,10 +125,17 @@ export class ModelHealth {
 
 /* ------------------------------------------------------------- ranking */
 
-/** 0-10: faster is higher. Measured when known; otherwise guessed from the model's size. */
+/**
+ * How fast each provider tends to answer before the server has measured it: Groq runs on its own
+ * fast chips, NVIDIA's free tier queues requests and often takes longer than a chat can wait.
+ * Each server instance starts with no records, so this prior decides the first tries.
+ */
+const PROVIDER_SPEED: Record<ProviderId, number> = { groq: 3, gemini: 1, openrouter: -1, nvidia: -2, claude: 0 };
+
+/** 0-10: faster is higher. Measured when known; otherwise guessed from the model's size and provider. */
 function speedOf(c: Candidate, rec: ModelRecord): number {
   if (rec.ms !== null) return Math.max(0, Math.min(10, 10 - rec.ms / 2500));
-  return Math.max(0, Math.min(10, 11 - c.strength));
+  return Math.max(0, Math.min(10, 11 - c.strength + PROVIDER_SPEED[c.provider]));
 }
 
 const WEIGHTS: Record<Scenario, { strength: number; speed: number }> = {
@@ -160,6 +167,72 @@ export function rank(candidates: Candidate[], scenario: Scenario, health: ModelH
       return { ...c, score, resting: record.restUntil > now, record };
     })
     .sort((a, b) => Number(a.resting) - Number(b.resting) || Number(b.free) - Number(a.free) || b.score - a.score);
+}
+
+/**
+ * The same models, reordered so that providers take turns: each provider's best model first (in
+ * score order), then each one's second, and so on. One provider having a bad minute (a queue, an
+ * outage, a list of models the key can't call) then can't use up a whole message's tries.
+ * Resting models stay last, and the paid fallback stays after every free model.
+ */
+export function spread(order: Ranked[]): Ranked[] {
+  const out: Ranked[] = [];
+  for (const resting of [false, true])
+    for (const free of [true, false]) {
+      const rest = order.filter((r) => r.resting === resting && r.free === free);
+      while (rest.length) {
+        const seen = new Set<ProviderId>();
+        const round = rest.filter((r) => !seen.has(r.provider) && !!seen.add(r.provider));
+        out.push(...round);
+        for (const r of round) rest.splice(rest.indexOf(r), 1);
+      }
+    }
+  return out;
+}
+
+/** A try that took this long counts against the message's tries; a quick refusal (404) doesn't. */
+export const SLOW_TRY_MS = 3_000;
+
+/**
+ * Which model to try next for one message. Quick refusals (a model the key can't call answers a
+ * 404 in milliseconds) cost nothing, so only slow tries count toward the limit. A provider that
+ * timed out or was busy waits until every other provider has had its turn; one that refused the
+ * key is dropped for this message.
+ */
+export class TryPlan {
+  private queue: Ranked[];
+  private deferred = new Set<ProviderId>();
+  private dropped = new Set<ProviderId>();
+  private readonly maxSlow: number;
+  private readonly maxTotal: number;
+  slow = 0;
+  total = 0;
+
+  constructor(order: Ranked[], maxSlow = 4, maxTotal = 12) {
+    this.queue = spread(order);
+    this.maxSlow = maxSlow;
+    this.maxTotal = maxTotal;
+  }
+
+  next(): Ranked | undefined {
+    if (this.slow >= this.maxSlow || this.total >= this.maxTotal) return undefined;
+    // A model whose quota is spent, or that refused this size, won't answer seconds later: don't wait on it.
+    const usable = (c: Ranked) =>
+      !this.dropped.has(c.provider) && !(c.resting && c.record.lastFailure && SKIP_WHILE_RESTING.has(c.record.lastFailure));
+    let i = this.queue.findIndex((c) => usable(c) && !this.deferred.has(c.provider));
+    if (i < 0) i = this.queue.findIndex(usable);
+    if (i < 0) return undefined;
+    this.total++;
+    return this.queue.splice(i, 1)[0];
+  }
+
+  /** Report how a try went: its time, and its failure kind if it failed. */
+  settled(c: Pick<Candidate, "provider">, ms: number, failure?: FailureKind): void {
+    if (ms >= SLOW_TRY_MS) this.slow++;
+    if (!failure) return;
+    if (failure === "auth") this.dropped.add(c.provider);
+    else if (failure === "busy" || ms >= SLOW_TRY_MS) this.deferred.add(c.provider);
+  }
 }
 
 /* ------------------------------------------------------------- errors */
